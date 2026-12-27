@@ -32,3 +32,24 @@ func TestMask(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskCode(t *testing.T) {
+	for _, s := range []string{
+		"$token = $request->input('token');", "const token = getToken();", "'password' => 'required|min:8',", "token: string;",
+		"$secret = config('services.x.secret');", "'password' => 'hashed',", "if ($token === null) {", "function f(password: string) {}",
+		"const { token } = props;", "'secret' => env('STRIPE_SECRET'),", "$user->password = Hash::make($password);",
+	} {
+		if m := MaskCode(s); m != s {
+			t.Errorf("%q became %q", s, m)
+		}
+	}
+	for _, s := range []string{
+		"'password' => 'hunter2hunter2',", "const apiKey = \"abcdef123456\";", "env('API_KEY', 'abcdef123456')", "// password: abcdef123456",
+		"define('DB_PASSWORD', 'hunter2hunter2');", "$dsn = 'mysql://bob:s3cretpw@host/x';", "$k = 'ghp_abcdefghijklmnopqrstuvwxyz012345';",
+		"'token' => env('X_TOKEN', 'abcdef123456'),",
+	} {
+		if m := MaskCode(s); !strings.Contains(m, "[masked]") || strings.Contains(m, "hunter2") || strings.Contains(m, "abcdef123456") || strings.Contains(m, "s3cretpw") || strings.Contains(m, "ghp_") {
+			t.Errorf("%q became %q", s, m)
+		}
+	}
+}

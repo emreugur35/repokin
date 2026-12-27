@@ -94,7 +94,7 @@ func schema[In any]() *jsonschema.Schema {
 
 type findIn struct {
 	Keywords flexList `json:"keywords" jsonschema:"3 to 8 English keywords or symbol names for the topic, with synonyms"`
-	Budget   flexInt  `json:"budget,omitempty" jsonschema:"answer size in tokens, default 1000"`
+	Budget   flexInt  `json:"budget,omitempty" jsonschema:"answer size in tokens, default 4500; up to 1000 gives the file list without code"`
 }
 
 type relatedIn struct {
@@ -108,7 +108,7 @@ type outlineIn struct {
 	Budget flexInt `json:"budget,omitempty" jsonschema:"answer size in tokens, default 400"`
 }
 
-const instructions = "Use find_context as the first step when you need to find code in this repository, before grep, glob or reading files. It returns files with line ranges. Use related before you change a file, to see what depends on it."
+const instructions = "Use find_context as the first step when you need to find code in this repository, before grep, glob or reading files. It returns files with line ranges and the exact text of the best matches, so answer from it when it is enough. Use related before you change a file, to see what depends on it."
 
 // lazy opens the repository on first use, so a wrong folder gives an answer
 // instead of a server that does not start.
@@ -139,7 +139,7 @@ func New(dir, version string) *mcp.Server {
 	l := &lazy{dir: dir}
 	s := mcp.NewServer(&mcp.Implementation{Name: "repokin", Version: version}, &mcp.ServerOptions{Instructions: instructions})
 	add(s, l, "find_context", "Find code by topic",
-		"Find the files and line ranges of this repository that belong to a topic. Call it first, on its own, before grep, glob or reading files; it replaces a broad search. Then open only the listed ranges.",
+		"Find the files and line ranges of this repository that belong to a topic, with the exact current code of the best matches. Call it first, on its own, before grep, glob or reading files; it replaces a broad search. Do not open again what it already shows; open other listed ranges only when the answer needs them.",
 		func(ix *index.Index, in findIn) (string, error) { return ix.FindContext(in.Keywords, int(in.Budget)) })
 	add(s, l, "related", "What a change touches",
 		"List what depends on a file, what it uses, its tests and the files that usually change with it. With a symbol it lists the exact lines that name it. Call it before changing shared code.",

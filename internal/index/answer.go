@@ -14,10 +14,11 @@ import (
 
 // Default answer sizes in tokens.
 const (
-	FindBudget    = 1000
+	FindBudget    = 4500
 	RelatedBudget = 600
 	OutlineBudget = 400
-	maxBudget     = 4000
+	maxBudget     = 6000
+	listBudget    = 1000 // the part of a find_context answer that lists files; the rest is code
 )
 
 func budget(n, def int) int {
@@ -33,8 +34,10 @@ type page struct {
 	left int
 }
 
-func (p *page) line(s string) bool {
-	s = text.Mask(s)
+func (p *page) line(s string) bool { return p.put(text.Mask(s)) }
+
+// put adds text that is already masked.
+func (p *page) put(s string) bool {
 	n := text.Tokens(s) + 1
 	if n > p.left {
 		return false
@@ -45,7 +48,8 @@ func (p *page) line(s string) bool {
 	return true
 }
 
-// FindContext answers "where is the code about this" with files and line ranges.
+// FindContext answers "where is the code about this" with files, line ranges and,
+// when the budget is larger than the list, the text of the best matches.
 func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
@@ -61,10 +65,14 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 	if len(hits) == 0 && len(docs) == 0 {
 		return "Nothing found for these keywords. Try synonyms in the language of the code, or use grep.", nil
 	}
-	const foot = "This is a starting list and may be incomplete. Open the listed ranges first; grep only for what is missing."
-	p := &page{left: budget(tokens, FindBudget) - text.Tokens(foot) - 1}
+	foot := "This is a starting list and may be incomplete. Open the listed ranges first; grep only for what is missing."
+	const footCode = "The numbered lines above are the exact current text of the files, so do not open them again. If they answer the question, answer now. Otherwise open only the missing ranges from the list."
+	total := budget(tokens, FindBudget) - text.Tokens(footCode) - 1
+	p := &page{left: min(total, listBudget)}
+	total -= p.left
 	n := 0
-	for _, d := range docs {
+	var bestDoc *x.File
+	for _, d := range ix.preferLinked(docs, hits) {
 		f := ix.docFiles[d.I]
 		if n == 2 || d.Score < .6 {
 			break
@@ -73,11 +81,13 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 			continue
 		}
 		p.line("doc: " + f.Path + note(f.Role, 60))
-		n++
+		if n++; n == 1 {
+			bestDoc = f
+		}
 	}
 	var tests []string
 	var list []Hit
-	parts := map[int]string{}
+	parts := map[int][]part{}
 	key := map[int][]string{} // the matching symbols of the best files
 	for _, h := range hits {
 		f := ix.G.Files[h.I]
@@ -90,12 +100,11 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 		if len(list) >= 6 && h.Score < .25 || len(list) >= 20 {
 			continue
 		}
-		var names []string
-		parts[h.I], names = ix.ranges(f, q, 3)
+		parts[h.I] = ix.ranges(f, q, 3)
 		if len(list) < 6 {
-			for _, n := range names {
-				if len(text.Split(n)) >= 2 {
-					key[h.I] = append(key[h.I], n)
+			for _, r := range parts[h.I] {
+				if len(text.Split(r.name)) >= 2 {
+					key[h.I] = append(key[h.I], r.name)
 				}
 			}
 		}
@@ -104,8 +113,12 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 	for main, h := range list {
 		f := ix.G.Files[h.I]
 		s := f.Path
-		if parts[h.I] != "" {
-			s += "  " + parts[h.I]
+		if len(parts[h.I]) > 0 {
+			labels := make([]string, len(parts[h.I]))
+			for i, r := range parts[h.I] {
+				labels[i] = r.label
+			}
+			s += "  " + strings.Join(labels, ", ")
 		}
 		if main < 10 {
 			s += ix.calls(h.I, list, key)
@@ -126,7 +139,40 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 	if ix.Truncated > 0 {
 		p.line(fmt.Sprintf("note: %d deeper files are not indexed because the repository is very large", ix.Truncated))
 	}
+	if p.left += total; total > 0 && ix.excerpts(p, bestDoc, list, parts, q) {
+		foot = footCode
+	}
 	return p.b.String() + foot, nil
+}
+
+// part is a range of lines that fits the search words.
+type part struct {
+	label    string // as shown in the list
+	name     string // symbol name, empty for a plain range
+	from, to int    // first and last line, counted from 1
+	v        float64
+}
+
+// preferLinked moves documents up that name the best code files, since several
+// documents often share the words of a topic.
+func (ix *Index) preferLinked(docs, hits []Hit) []Hit {
+	docs = append([]Hit(nil), docs[:min(8, len(docs))]...)
+	hits = hits[:min(8, len(hits))]
+	for k, d := range docs {
+		named := map[string]bool{}
+		for _, r := range ix.docFiles[d.I].Refs {
+			named[baseName(r.Name)] = true
+		}
+		n := 0
+		for _, h := range hits {
+			if named[baseName(ix.G.Files[h.I].Path)] {
+				n++
+			}
+		}
+		docs[k].Score += .6 * float64(n) / float64(max(1, len(hits)))
+	}
+	sort.SliceStable(docs, func(i, j int) bool { return docs[i].Score > docs[j].Score })
+	return docs
 }
 
 // calls names the lines where a file uses the matching symbols of the best files.
@@ -165,10 +211,10 @@ func note(s string, n int) string {
 }
 
 // ranges picks the parts of a file that fit the search words best.
-func (ix *Index) ranges(f *x.File, q []string, limit int) (string, []string) {
+func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
 	src, err := scan.Read(ix.Root, f.Path)
 	if err != nil || src == "" {
-		return "", nil
+		return nil
 	}
 	lines := strings.Split(src, "\n")
 	idf := make([]float64, len(q))
@@ -184,11 +230,6 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) (string, []string) {
 				hit[i] = append(hit[i], k)
 			}
 		})
-	}
-	type part struct {
-		s    string
-		name string
-		v    float64
 	}
 	var parts []part
 	for _, y := range f.Syms {
@@ -217,13 +258,13 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) (string, []string) {
 			v *= .6
 		}
 		if v > 0 {
-			at := span(y.Start, y.End)
+			at, from, to := span(y.Start, y.End), y.Start, y.End
 			if size > wide {
 				if a, b := densest(hit, idf, y.Start-1, min(y.End, len(lines))); b-a < size/2 {
-					at = span(a+1, b+1) + " (inside " + at + ")"
+					at, from, to = span(a+1, b+1)+" (inside "+at+")", a+1, b+1
 				}
 			}
-			parts = append(parts, part{y.Name + " " + at, y.Name, v})
+			parts = append(parts, part{y.Name + " " + at, y.Name, from, to, v})
 		}
 	}
 	if len(parts) == 0 { // views, routes and config: the densest groups of matching lines
@@ -248,21 +289,20 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) (string, []string) {
 			for k := range seen {
 				v += idf[k]
 			}
-			parts = append(parts, part{"lines " + span(i+1, last+1), "", v})
+			parts = append(parts, part{"lines " + span(i+1, last+1), "", i + 1, last + 1, v})
 			i = last
 		}
 		limit = min(limit, 2)
 	}
 	sort.SliceStable(parts, func(a, b int) bool { return parts[a].v > parts[b].v })
 	keep := parts[:min(limit, len(parts))]
-	var out, names []string
+	var out []part
 	for _, r := range keep {
 		if r.v >= keep[0].v*.4 {
-			out = append(out, r.s)
-			names = append(names, r.name)
+			out = append(out, r)
 		}
 	}
-	return strings.Join(out, ", "), names
+	return out
 }
 
 // wide is the length from which a function is too long to be a useful answer.
@@ -535,14 +575,28 @@ func bareName(line string, words []string) bool {
 	return false
 }
 
-// lineList returns ":12, :40" for the lines of a file that contain one of the words.
+// lineList returns ":12, :40" for the lines of a file that use one of the words.
 func lineList(root, file string, limit int, words ...string) string {
+	at, n := useLines(root, file, limit, words...)
+	var out []string
+	for _, l := range at {
+		out = append(out, fmt.Sprintf(":%d", l))
+	}
+	if n > limit {
+		out = append(out, fmt.Sprintf("+%d", n-limit))
+	}
+	return strings.Join(out, ", ")
+}
+
+// useLines returns the first lines of a file that use one of the words, and how
+// many there are.
+func useLines(root, file string, limit int, words ...string) ([]int, int) {
 	if len(words) == 0 {
-		return ""
+		return nil, 0
 	}
 	src, err := scan.Read(root, file)
 	if err != nil {
-		return ""
+		return nil, 0
 	}
 	alt := make([]string, len(words))
 	for i, w := range words {
@@ -550,9 +604,9 @@ func lineList(root, file string, limit int, words ...string) string {
 	}
 	re, err := regexp.Compile(`(?:^|[^\w$])(?:` + strings.Join(alt, "|") + `)(?:$|[^\w])`)
 	if err != nil {
-		return ""
+		return nil, 0
 	}
-	var out []string
+	var out []int
 	n := 0
 	for i, l := range strings.Split(src, "\n") {
 		if re.MatchString(l) {
@@ -561,12 +615,9 @@ func lineList(root, file string, limit int, words ...string) string {
 				continue // the import line is not where it is used
 			}
 			if n++; n <= limit {
-				out = append(out, fmt.Sprintf(":%d", i+1))
+				out = append(out, i+1)
 			}
 		}
 	}
-	if n > limit {
-		out = append(out, fmt.Sprintf("+%d", n-limit))
-	}
-	return strings.Join(out, ", ")
+	return out, n
 }

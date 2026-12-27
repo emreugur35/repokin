@@ -141,3 +141,36 @@ func Mask(s string) string {
 	s = urlCred.ReplaceAllString(s, "${1}[masked]@")
 	return assigned.ReplaceAllString(s, "${1}[masked]")
 }
+
+// An expression such as $request->input(, config( or a type name, not a value.
+var expression = regexp.MustCompile(`^(?:[$!([{&]|new$|[A-Za-z_]\w*(?:\(|\.[A-Za-z_]|->|::|\[|\?|<)|[A-Za-z_]+[)\]}>]*$)`)
+
+// Words that stand next to "password" in validation rules and casts.
+var rule = regexp.MustCompile(`^(?:required|nullable|sometimes|string|hashed|encrypted|confirmed|password|current[-_]password|new[-_]password)$`)
+
+// A literal given after the name of a secret, as in env('API_KEY', 'value').
+var argument = regexp.MustCompile(`(?i)(["'][\w\-.]*(?:password|passwd|pwd|secret|token|api[_\-]?key)[\w\-]*["']\s*,\s*["'])([^"'\s]{6,})(["'])`)
+
+// MaskCode is Mask for PHP and JavaScript lines. Mask would also hide harmless
+// expressions there, such as $token = $request->input('token').
+func MaskCode(s string) string {
+	for _, r := range secrets {
+		s = r.ReplaceAllString(s, "[masked]")
+	}
+	s = urlCred.ReplaceAllString(s, "${1}[masked]@")
+	s = argument.ReplaceAllStringFunc(s, func(m string) string {
+		g := argument.FindStringSubmatch(m)
+		if rule.MatchString(g[2]) {
+			return m
+		}
+		return g[1] + "[masked]" + g[3]
+	})
+	return assigned.ReplaceAllStringFunc(s, func(m string) string {
+		g := assigned.FindStringSubmatch(m)
+		quoted := strings.ContainsAny(strings.TrimSpace(g[1])[len(strings.TrimSpace(g[1]))-1:], "\"'`")
+		if quoted && rule.MatchString(g[2]) || !quoted && expression.MatchString(g[2]) {
+			return m
+		}
+		return g[1] + "[masked]"
+	})
+}
