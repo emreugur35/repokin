@@ -8,6 +8,9 @@ import (
 
 // A file at the size limit must stay cheap even when it is broken on purpose.
 func TestLargeBrokenFiles(t *testing.T) {
+	if raceOn {
+		t.Skip("the race detector makes timing meaningless")
+	}
 	const size = 390_000
 	for name, unit := range map[string]string{
 		"open functions": "function a() {\n", "open quotes": "'a\n", "heredocs": "$a = <<<X\n", "templates": "`${", "comments": "/* a\n",
