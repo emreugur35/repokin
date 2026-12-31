@@ -15,8 +15,8 @@ func blank(src string, php bool) (code, bare string) {
 	}
 	n := len(src)
 	type tpl struct{ depth int }
-	var stack []tpl // open template literals with an active ${ }
-	i := 0
+	var stack []tpl   // open template literals with an active ${ }
+	i, failed := 0, 0 // characters read in search of the end of a regex that has none
 	if php {
 		i = phpOpen(src, 0)
 		wipe(b, 0, i)
@@ -98,13 +98,15 @@ func blank(src string, php bool) (code, bare string) {
 			i = template(i + 1)
 			prev = ch
 			continue
-		case !php && ch == '/' && regexCanStart(src, i, prev):
-			if j := regexEnd(src, i); j > 0 {
+		case !php && ch == '/' && failed <= 4*n && regexCanStart(src, i, prev):
+			j, ok := regexEnd(src, i)
+			if ok {
 				wipe(b, i, j)
 				i = j
 				prev = '/'
 				continue
 			}
+			failed += j - i
 		case !php && len(stack) > 0 && ch == '{':
 			stack[len(stack)-1].depth++
 		case !php && len(stack) > 0 && ch == '}':
@@ -187,9 +189,11 @@ func regexCanStart(s string, i int, prev byte) bool {
 	return strings.HasSuffix(strings.TrimRight(s[max(0, i-8):i], " "), "return")
 }
 
-func regexEnd(s string, i int) int {
+// regexEnd returns the position after a regex, or where the search for its end stopped.
+func regexEnd(s string, i int) (int, bool) {
 	class := false
-	for j := i + 1; j < len(s) && s[j] != '\n'; j++ {
+	j := i + 1
+	for ; j < len(s) && s[j] != '\n'; j++ {
 		switch s[j] {
 		case '\\':
 			j++
@@ -199,9 +203,9 @@ func regexEnd(s string, i int) int {
 			class = false
 		case '/':
 			if !class {
-				return j + 1
+				return j + 1, true
 			}
 		}
 	}
-	return 0
+	return j, false
 }

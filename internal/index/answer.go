@@ -2,7 +2,8 @@ package index
 
 import (
 	"fmt"
-	"regexp"
+	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,9 +16,10 @@ import (
 // Default answer sizes in tokens.
 const (
 	FindBudget    = 4500
-	RelatedBudget = 600
-	OutlineBudget = 400
-	maxBudget     = 6000
+	RelatedBudget = 700
+	UsageBudget   = 1500 // related with a symbol
+	OutlineBudget = 900
+	maxBudget     = 5800 // VS Code writes answers above 20,480 bytes to a file and shows a preview only
 	listBudget    = 1000 // the part of a find_context answer that lists files; the rest is code
 )
 
@@ -56,18 +58,26 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 	if _, err := ix.refresh(); err != nil {
 		return "", err
 	}
+	return ix.find(keywords, tokens), nil
+}
+
+func (ix *Index) find(keywords []string, tokens int) string {
 	q := text.Query(keywords)
+	if len(q) == 0 && len(keywords) > 0 {
+		return "These words are too common to search for. Add names you expect in the code, such as a function, class, file or setting."
+	}
 	if len(q) == 0 {
-		return "Give 3 to 8 English keywords, for example [\"checkout\", \"discount\", \"trial\"].", nil
+		return "Give 3 to 8 English keywords, for example [\"checkout\", \"discount\", \"trial\"]."
 	}
 	hits := ix.Search(keywords)
 	docs := ranked(ix.docs.score(q))
 	if len(hits) == 0 && len(docs) == 0 {
-		return "Nothing found for these keywords. Try synonyms in the language of the code, or use grep.", nil
+		return "Nothing found for these keywords. Try synonyms in the language of the code, or use grep." + ix.gapNote(true)
 	}
 	foot := "This is a starting list and may be incomplete. Open the listed ranges first; grep only for what is missing."
 	const footCode = "The numbered lines above are the exact current text of the files, so do not open them again. If they answer the question, answer now. Otherwise open only the missing ranges from the list."
-	total := budget(tokens, FindBudget) - text.Tokens(footCode) - 1
+	gap := ix.gapNote(true)
+	total := budget(tokens, FindBudget) - text.Tokens(footCode) - text.Tokens(gap) - 40
 	p := &page{left: min(total, listBudget)}
 	total -= p.left
 	n := 0
@@ -85,22 +95,31 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 			bestDoc = f
 		}
 	}
-	var tests []string
+	var tests, rest []string
 	var list []Hit
 	parts := map[int][]part{}
 	key := map[int][]string{} // the matching symbols of the best files
+	asked := map[string]bool{}
+	for _, w := range strings.Fields(strings.Join(keywords, " ")) {
+		if w = last(strings.Trim(w, "()$`'\",;")); len(text.Split(w)) > 1 {
+			asked[w] = true
+		}
+	}
 	for _, h := range hits {
 		f := ix.G.Files[h.I]
-		if x.IsTest(f.Path) {
-			if len(tests) < 3 && h.Score >= .15 {
+		if f.Test {
+			if len(tests) < 3 && h.Score >= .1 {
 				tests = append(tests, f.Path)
 			}
 			continue
 		}
 		if len(list) >= 6 && h.Score < .25 || len(list) >= 20 {
+			if len(rest) < 20 && !strings.Contains(f.Path, "migrations/") {
+				rest = append(rest, f.Path)
+			}
 			continue
 		}
-		parts[h.I] = ix.ranges(f, q, 3)
+		parts[h.I] = ix.ranges(f, q, asked, 5)
 		if len(list) < 6 {
 			for _, r := range parts[h.I] {
 				if len(text.Split(r.name)) >= 2 {
@@ -133,16 +152,88 @@ func (ix *Index) FindContext(keywords []string, tokens int) (string, error) {
 			break
 		}
 	}
+	for len(rest) > 0 && !p.line("weaker matches: "+fold(rest)) {
+		rest = rest[:len(rest)/2]
+	}
 	if len(tests) > 0 {
 		p.line("tests: " + strings.Join(tests, ", "))
 	}
-	if ix.Truncated > 0 {
-		p.line(fmt.Sprintf("note: %d deeper files are not indexed because the repository is very large", ix.Truncated))
+	if p.left += total; total > 0 {
+		rank := map[string]int{}
+		for k, h := range list {
+			rank[ix.G.Files[h.I].Path] = k
+		}
+		shown := map[int][]part{}
+		done, listed := ix.mentions(p, keywords, q, rank, shown)
+		if ix.excerpts(p, bestDoc, list, parts, q, shown, listed) {
+			foot = footCode
+		}
+		if len(done) > 0 {
+			foot = "The search for " + strings.Join(done, " and ") + " above is finished: a grep over the indexed code gives the same lines, apart from imports. " + foot
+		}
 	}
-	if p.left += total; total > 0 && ix.excerpts(p, bestDoc, list, parts, q) {
-		foot = footCode
+	return p.b.String() + foot + gap
+}
+
+// Gap names what is not in the index although it is code or, with docs, a
+// document. Without this an answer would look complete when it is not.
+func (ix *Index) Gap(docs bool) string {
+	var out []string
+	add := func(n int, what string) {
+		if n > 0 {
+			out = append(out, fmt.Sprintf("%d %s", n, what))
+		}
 	}
-	return p.b.String() + foot, nil
+	add(ix.Truncated, "code files in the deepest folders")
+	if docs {
+		add(ix.TruncatedDocs, "documents in the deepest folders")
+	}
+	var large []string
+	for _, p := range ix.list.Large {
+		if docs || x.Lang(p) != "doc" {
+			large = append(large, p)
+		}
+	}
+	if n := len(large); n > 3 {
+		add(n, fmt.Sprintf("files above %d kB, such as %s", scan.MaxSize/1000, large[0]))
+	} else if n > 0 {
+		out = append(out, fmt.Sprintf("%s (above %d kB)", strings.Join(large, ", "), scan.MaxSize/1000))
+	}
+	if ix.list.Partial {
+		out = append(out, "a part of this folder, which has too many files")
+	}
+	return strings.Join(out, "; ")
+}
+
+func (ix *Index) gapNote(docs bool) string {
+	if s := ix.Gap(docs); s != "" {
+		return " Not indexed: " + text.Mask(s) + "."
+	}
+	return ""
+}
+
+// fold writes paths of one folder and type as app/Models/{Order,User}.php.
+func fold(paths []string) string {
+	names := map[string][]string{}
+	var keys []string
+	for _, p := range paths {
+		dir, name := path.Split(p)
+		base := baseName(name)
+		k := dir + "\x00" + name[len(base):]
+		if names[k] == nil {
+			keys = append(keys, k)
+		}
+		names[k] = append(names[k], base)
+	}
+	for i, k := range keys {
+		dir, ext, _ := strings.Cut(k, "\x00")
+		if n := names[k]; len(n) > 1 {
+			keys[i] = dir + "{" + strings.Join(n, ",") + "}" + ext
+		} else {
+			keys[i] = dir + n[0] + ext
+		}
+	}
+	return strings.Join(keys, " ")
 }
 
 // part is a range of lines that fits the search words.
@@ -183,7 +274,7 @@ func (ix *Index) calls(i int, list []Hit, key map[int][]string) string {
 			continue
 		}
 		for _, n := range key[h.I] {
-			if l := lineList(ix.Root, ix.G.Files[i].Path, 2, n); l != "" {
+			if l := ix.lineList(ix.G.Files[i].Path, 2, n); l != "" {
 				out = append(out, n+" "+l)
 				break
 			}
@@ -211,12 +302,11 @@ func note(s string, n int) string {
 }
 
 // ranges picks the parts of a file that fit the search words best.
-func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
-	src, err := scan.Read(ix.Root, f.Path)
-	if err != nil || src == "" {
+func (ix *Index) ranges(f *x.File, q []string, asked map[string]bool, limit int) []part {
+	lines := ix.lines(f.Path)
+	if lines == nil {
 		return nil
 	}
-	lines := strings.Split(src, "\n")
 	idf := make([]float64, len(q))
 	pos := map[string]int{}
 	for i, w := range q {
@@ -233,20 +323,20 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
 	}
 	var parts []part
 	for _, y := range f.Syms {
-		seen := map[int]float64{}
+		seen := make([]float64, len(q)) // a slice, as sums in map order differ in the last digit
 		text.EachWord(y.Name, func(w string) {
 			if k, ok := pos[w]; ok {
-				seen[k] = 2.5
+				seen[k] = 1.5
 			}
 		})
 		size := y.End - y.Start + 1
-		if y.Kind == "class" && size > 60 && len(f.Syms) > 1 || y.Kind == "type" && strings.HasSuffix(y.Name, "Props") {
-			continue // too wide or too thin to be worth opening
+		if skipped(f, y) {
+			continue
 		}
 		for i := y.Start - 1; i < y.End && i < len(lines); i++ {
 			for _, k := range hit[i] {
 				if seen[k] < 1 {
-					seen[k] += .34
+					seen[k] += .5
 				}
 			}
 		}
@@ -267,6 +357,18 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
 			parts = append(parts, part{y.Name + " " + at, y.Name, from, to, v})
 		}
 	}
+	best := 0.
+	for _, r := range parts {
+		best = max(best, r.v)
+	}
+	for i, r := range parts {
+		if asked[last(r.name)] {
+			parts[i].v = 1.01 * best // the question names this part, so it comes first
+		}
+	}
+	if len(f.Syms) > 0 {
+		parts = append(parts, open(f, lines, hit, idf)...)
+	}
 	if len(parts) == 0 { // views, routes and config: the densest groups of matching lines
 		const gap = 10
 		for i := 0; i < len(lines); i++ {
@@ -274,7 +376,7 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
 				continue
 			}
 			j, last := i, i
-			seen := map[int]bool{}
+			seen := make([]bool, len(q))
 			n := 0
 			for ; j < len(lines) && j-last <= gap && j-i < 120; j++ {
 				for _, k := range hit[j] {
@@ -286,10 +388,17 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
 				}
 			}
 			v := .02 * float64(n)
-			for k := range seen {
-				v += idf[k]
+			for k, ok := range seen {
+				if ok {
+					v += idf[k]
+				}
 			}
-			parts = append(parts, part{"lines " + span(i+1, last+1), "", i + 1, last + 1, v})
+			from, to := i+1, last+1
+			if last-i > 40 { // a long run of weak matches: its best stretch
+				a, b := densest(hit, idf, i, last+1)
+				from, to = a+1, b+1
+			}
+			parts = append(parts, part{"lines " + span(from, to), "", from, to, v})
 			i = last
 		}
 		limit = min(limit, 2)
@@ -301,6 +410,82 @@ func (ix *Index) ranges(f *x.File, q []string, limit int) []part {
 		if r.v >= keep[0].v*.4 {
 			out = append(out, r)
 		}
+	}
+	return out
+}
+
+// skipped reports whether a symbol is too wide or too thin to be worth opening.
+func skipped(f *x.File, y x.Symbol) bool {
+	return y.Kind == "class" && y.End-y.Start >= 60 && len(f.Syms) > 1 || y.Kind == "type" && strings.HasSuffix(y.Name, "Props")
+}
+
+// importLines marks the lines that only bring names into a file.
+func importLines(lines []string) []bool {
+	in := make([]bool, len(lines)+1)
+	end := ""
+	for i, l := range lines {
+		if end != "" {
+			in[i] = true
+			if strings.Contains(l, end) {
+				end = ""
+			}
+			continue
+		}
+		if in[i] = imports(l); in[i] {
+			for _, b := range [...]string{"()", "{}"} {
+				if strings.Contains(l, b[:1]) && !strings.Contains(l, b[1:]) {
+					end = b[1:]
+				}
+			}
+		}
+	}
+	return in
+}
+
+// open scores the lines that belong to no function: fields of a class, constants
+// and statements at the top level.
+func open(f *x.File, lines []string, hit [][]int, idf []float64) []part {
+	in := importLines(lines)
+	for _, y := range f.Syms {
+		if skipped(f, y) {
+			continue
+		}
+		for i := y.Start - 1; i < y.End && i < len(lines); i++ {
+			in[i] = true
+		}
+	}
+	var out []part
+	for i := 0; i < len(lines); i++ {
+		if in[i] || len(hit[i]) == 0 {
+			continue
+		}
+		seen := make([]float64, len(idf))
+		last := i
+		for j := i; j < len(lines) && !in[j] && j-last <= 20 && j-i < 40; j++ {
+			for _, k := range hit[j] {
+				if seen[k] < 1 {
+					seen[k] += .5
+				}
+				last = j
+			}
+		}
+		v := 0.
+		for k, n := range seen {
+			v += n * idf[k]
+		}
+		from, to := max(1, i-1), min(len(lines), last+3) // a line around it
+		for from < i+1 && (in[from-1] || strings.TrimSpace(lines[from-1]) == "") {
+			from++
+		}
+		for to > last+1 && (in[to-1] || strings.TrimSpace(lines[to-1]) == "") {
+			to--
+		}
+		label := "lines " + span(from, to)
+		if from == to {
+			label = "line " + span(from, to)
+		}
+		out = append(out, part{label, "", from, to, v})
+		i = last
 	}
 	return out
 }
@@ -355,8 +540,10 @@ func (ix *Index) Outline(file string, tokens int) (string, error) {
 	p := &page{left: budget(tokens, OutlineBudget) - 20}
 	p.line(fmt.Sprintf("%s  %d lines%s", f.Path, f.Lines, note(f.Role, 120)))
 	if f.Lang == "doc" {
-		for _, h := range f.Headings {
-			if !p.line("  " + h) {
+		for k, h := range f.Headings {
+			if !p.line(fmt.Sprintf("  %d %s", h.Line, h.Text)) {
+				p.left += 20
+				p.line(fmt.Sprintf("  (%d more, raise budget)", len(f.Headings)-k))
 				break
 			}
 		}
@@ -368,10 +555,19 @@ func (ix *Index) Outline(file string, tokens int) (string, error) {
 			left++
 		}
 	}
-	for _, y := range f.Syms {
-		if left > 0 || !p.line("  "+span(y.Start, y.End)+" "+y.Name) {
-			left++
+	for i := 0; i < len(f.Syms); {
+		y, n := f.Syms[i], 1
+		for ; i+n < len(f.Syms) && f.Syms[i+n].Name == y.Name && f.Syms[i+n].Start > y.End; n++ { // overloads
+			y.End = f.Syms[i+n].End
 		}
+		s := "  " + span(y.Start, y.End) + " " + y.Name
+		if n > 1 {
+			s += fmt.Sprintf(" (%d times)", n)
+		}
+		if left > 0 || !p.line(s) {
+			left += n
+		}
+		i += n
 	}
 	if left > 0 {
 		p.left += 20
@@ -382,6 +578,9 @@ func (ix *Index) Outline(file string, tokens int) (string, error) {
 	}
 	return p.b.String(), nil
 }
+
+// last returns the last part of a name such as Shop::Order or $this->total.
+func last(n string) string { return n[strings.LastIndexAny(n, ".:>\\")+1:] }
 
 func short(c string) string { return c[strings.LastIndexByte(c, '\\')+1:] }
 
@@ -400,14 +599,16 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%s is a document; related works on code files", f.Path)
 	}
-	symbol = strings.Trim(strings.TrimSpace(symbol), "()$ ")
-	if i := strings.LastIndexAny(symbol, ".:>\\"); i >= 0 {
-		symbol = symbol[i+1:]
+	symbol = strings.TrimSpace(symbol)
+	if !slices.ContainsFunc(f.Syms, func(y x.Symbol) bool { return y.Name == symbol }) { // outline shows names such as Shop.Order and $Types
+		if symbol = strings.Trim(symbol, "()$ "); symbol != "" {
+			symbol = last(symbol)
+		}
+	}
+	if symbol != "" {
+		return ix.usage(&page{left: budget(tokens, UsageBudget) - 25}, f, a, symbol)
 	}
 	p := &page{left: budget(tokens, RelatedBudget) - 25}
-	if symbol != "" {
-		return ix.usage(p, f, a, symbol)
-	}
 	p.line(fmt.Sprintf("%s  %d lines%s", f.Path, f.Lines, note(f.Role, 90)))
 	score := ix.G.Related(a)
 	type group struct {
@@ -422,9 +623,9 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 		switch {
 		case l.Rel == graph.Changes:
 			g = 3
-		case l.Rel == graph.Twin:
+		case l.Rel == graph.Twin || l.Rel == graph.Mirror:
 			g = 0
-		case x.IsTest(ix.G.Files[l.To].Path):
+		case ix.G.Files[l.To].Test:
 			g = 1
 		case !l.Out:
 			g = 0
@@ -434,7 +635,7 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 		}
 		if l.Rel != graph.Import && l.Rel != graph.SameNS && l.Rel != graph.Changes && l.Rel != graph.Tests {
 			r := graph.Names[l.Rel]
-			if l.Note != "" && (l.Rel == graph.Route || l.Rel == graph.Calls || l.Rel == graph.Twin) {
+			if l.Note != "" && (l.Rel == graph.Route || l.Rel == graph.Calls || l.Rel == graph.Twin || l.Rel == graph.Mirror) {
 				r += " " + l.Note
 			}
 			if rel[l.To] != "" {
@@ -483,7 +684,7 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 			}
 			s := "  " + ix.G.Files[t].Path
 			if i == 0 {
-				s += lineList(ix.Root, ix.G.Files[t].Path, 3, names...)
+				s += ix.lineList(ix.G.Files[t].Path, 3, names...)
 			}
 			if rel[t] != "" {
 				s += "  " + rel[t]
@@ -496,15 +697,18 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 	if len(score) == 0 {
 		p.line("no links found; use grep for " + name)
 	}
-	return p.b.String() + "Links come from imports, routes, views and history; dynamic calls can be missing.", nil
+	return p.b.String() + "Links come from imports, routes, views and history; dynamic calls can be missing." + ix.gapNote(false), nil
 }
 
-// usage lists the lines that name a symbol, files linked to its own file first.
+// usage lists every line that names a symbol, with its text, files linked to the
+// symbol's own file first.
 func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error) {
 	at := ""
 	for _, y := range f.Syms {
-		if y.Name == symbol {
+		if y.Name == symbol || at == "" && last(y.Name) == symbol {
 			at = "  " + span(y.Start, y.End)
+		}
+		if y.Name == symbol {
 			break
 		}
 	}
@@ -512,56 +716,30 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 		return "", fmt.Errorf("%s has no symbol %q; call outline to see its symbols", f.Path, text.Mask(symbol))
 	}
 	p.line(f.Path + "  " + symbol + at)
-	want := text.Split(symbol)
-	type use struct {
-		path   string
-		lines  string
-		linked bool
-		test   bool
+	rank := map[string]int{f.Path: 0}
+	for b := range ix.G.W[a] {
+		rank[ix.G.Files[b].Path] = 1
 	}
-	var uses []use
-	for i, g := range ix.G.Files {
-		if i == a {
-			continue
-		}
-		ok := true
-		for _, w := range want {
-			if g.Words[w] == 0 {
-				ok = false
-				break
-			}
-		}
-		if !ok {
-			continue
-		}
-		if l := lineList(ix.Root, g.Path, 6, symbol); l != "" {
-			_, linked := ix.G.W[a][i]
-			uses = append(uses, use{g.Path, l, linked, x.IsTest(g.Path)})
+	var files []*x.File
+	for _, i := range ix.holding(symbol) {
+		files = append(files, ix.G.Files[i])
+	}
+	outside := ix.outside(symbol, false)
+	code, tests := split(ix.lookup(files, func(_ *x.File, l []string) []int { return wholeWord(l, symbol, false) }), rank)
+	apart := 0
+	for _, g := range code {
+		if _, ok := rank[g.file.Path]; !ok {
+			apart++
 		}
 	}
-	sort.SliceStable(uses, func(i, j int) bool {
-		if uses[i].test != uses[j].test {
-			return !uses[i].test
-		}
-		return uses[i].linked && !uses[j].linked
-	})
-	if len(uses) == 0 {
-		p.line("not named in any other file")
-	} else {
-		p.line(fmt.Sprintf("named in %d other files:", len(uses)))
+	p.put(fmt.Sprintf("%d lines in %d code files and %d in tests name it, its definition included:", count(code), len(code), count(tests)))
+	foot := fmt.Sprintf("searched: all %d indexed code files, whole word; a grep over them gives the same lines, apart from imports.", len(ix.G.Files)) + outside()
+	if apart > 0 && apart < len(code) {
+		foot += fmt.Sprintf(" Files without a link to %s come last (%d); the name may mean something else there.", baseName(f.Path), apart)
 	}
-	for i, u := range uses {
-		s := "  " + u.path + u.lines
-		if !u.linked {
-			s += "  (same name, no import found)"
-		}
-		if !p.line(s) {
-			p.left += 20
-			p.line(fmt.Sprintf("  and %d more, raise budget", len(uses)-i))
-			break
-		}
-	}
-	return p.b.String(), nil
+	p.left -= text.Tokens(foot)
+	p.print(code, tests)
+	return p.b.String() + foot, nil
 }
 
 // bareName reports whether a line holds only a name, as in a multi-line import.
@@ -575,9 +753,25 @@ func bareName(line string, words []string) bool {
 	return false
 }
 
+// uses reports whether a line has w as a whole name. A PHP variable $w is
+// another name.
+func uses(line, w string) bool {
+	for at := 0; w != ""; at++ {
+		k := strings.Index(line[at:], w)
+		if k < 0 {
+			break
+		}
+		at += k
+		if whole(line, at, at+len(w)) && (at == 0 || line[at-1] != '$') {
+			return true
+		}
+	}
+	return false
+}
+
 // lineList returns ":12, :40" for the lines of a file that use one of the words.
-func lineList(root, file string, limit int, words ...string) string {
-	at, n := useLines(root, file, limit, words...)
+func (ix *Index) lineList(file string, limit int, words ...string) string {
+	at, n := ix.useLines(file, limit, words...)
 	var out []string
 	for _, l := range at {
 		out = append(out, fmt.Sprintf(":%d", l))
@@ -590,26 +784,14 @@ func lineList(root, file string, limit int, words ...string) string {
 
 // useLines returns the first lines of a file that use one of the words, and how
 // many there are.
-func useLines(root, file string, limit int, words ...string) ([]int, int) {
+func (ix *Index) useLines(file string, limit int, words ...string) ([]int, int) {
 	if len(words) == 0 {
-		return nil, 0
-	}
-	src, err := scan.Read(root, file)
-	if err != nil {
-		return nil, 0
-	}
-	alt := make([]string, len(words))
-	for i, w := range words {
-		alt[i] = regexp.QuoteMeta(w)
-	}
-	re, err := regexp.Compile(`(?:^|[^\w$])(?:` + strings.Join(alt, "|") + `)(?:$|[^\w])`)
-	if err != nil {
 		return nil, 0
 	}
 	var out []int
 	n := 0
-	for i, l := range strings.Split(src, "\n") {
-		if re.MatchString(l) {
+	for i, l := range ix.lines(file) {
+		if slices.ContainsFunc(words, func(w string) bool { return uses(l, w) }) {
 			t := strings.TrimSpace(l)
 			if strings.HasPrefix(t, "use ") || strings.HasPrefix(t, "import ") || bareName(t, words) {
 				continue // the import line is not where it is used

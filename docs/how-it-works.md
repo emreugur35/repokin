@@ -1,0 +1,86 @@
+# How it works
+
+One question runs through five steps. All of them happen inside one process, in memory.
+
+```
+work tree -> file list -> parsed files -> links -> ranking -> answer
+             (git)        (patterns)      (graph)  (words)    (text with a budget)
+```
+
+## 1. File list
+
+`git ls-files` gives the tracked files and the new files that git does not ignore. In a folder without
+git, repokin walks the folder and skips hidden and generated folders. A folder that holds several
+repositories works too.
+
+Every call repeats this step and compares size and modification time. Only changed files are read again.
+So the answer is right after an edit, a pull or a branch switch, and there is no index that could go
+stale. An unchanged project costs about 15 to 30 ms per call, one with 22,500 files about 80 ms. Most of
+that is git itself.
+
+## 2. Parsed files
+
+`internal/extract` reads each file with patterns, not with a full parser. It takes from it:
+
+- symbols with their first and last line: functions, classes, constants, types
+- references: imports, routes, views, components, types used from the same package
+- all words, split at capitals and underscores (`orderTotal` counts as `order` and `total`)
+- lists of string values and whole numbers, because both often exist in two places without any import
+
+Patterns keep repokin a single static program that starts in a fraction of a second for more than 20
+languages. The price: unusual syntax can lose a symbol or a link. Broken code never stops the index. If
+a file makes the extractor fail, its words still count, and `repokin check` names the file.
+
+## 3. Links
+
+`internal/graph` resolves the references to files, with one resolver per language family: module paths
+from `go.mod`, prefixes from `tsconfig.json`, package names of a workspace, Laravel and Inertia
+conventions, Python packages with re-exports, Rust modules and crate names from `Cargo.toml`, C includes,
+and so on. Outside of PHP and JavaScript a link counts more when the file uses the other one
+often than when it names it once.
+
+Three more links need no import:
+
+- **changed together**: files that appear in the same commits
+- **same constant**: a constant like `FREE_ORDER_LIMIT` that is defined in two or three files
+- **same values**: a list that holds the same values in two languages, for example an enum in PHP and
+  its copy in TypeScript
+
+## 4. Ranking
+
+1. BM25 over the content and the symbol names of each file, plus BM25 over path and symbol names alone.
+2. The score is multiplied by the share of the search words that the file holds, weighted by how rare
+   they are. A file with all words beats a file with one word many times.
+3. A keyword that is exactly the name of a symbol gives a fixed bonus.
+4. The ten best files pass a part of their score to the files they are linked to.
+
+There are no embeddings. They would need a model or a service, and the agent already knows likely names
+and can send them as keywords.
+
+## 5. Answer
+
+- **Files with line ranges**, best first. A range is a function, a small class, or a group of matching
+  lines outside of functions, such as the fields of a long class. A function that the question names
+  exactly comes first in its file. Files with a weak match follow in one folded line, so that they can
+  be found but cost little.
+- **Every line** with an exact option or constant, when few files hold it. For a number only the lines
+  close to the topic.
+- **Quoted text** of the best parts with line numbers, masked for secrets. The document about the topic
+  comes first when there is one. Below a quoted function, one line names the constants and helpers of
+  the same file that it uses.
+
+The size is counted in tokens at 3.5 bytes each. An answer never exceeds 20,480 bytes, because VS Code
+moves larger tool results to a file and shows the model only the start.
+
+## Code map
+
+| Folder | Content |
+| --- | --- |
+| `main.go`, `check.go` | command line, `check` and `eval` |
+| `internal/scan` | file list, git calls, safe reading |
+| `internal/extract` | symbols, references and words of one file |
+| `internal/graph` | links between files |
+| `internal/index` | cache, ranking and answers |
+| `internal/mcpserver` | the three MCP tools |
+| `internal/setup` | `init` and `doctor` |
+| `internal/text` | word splitting, token count, masking |

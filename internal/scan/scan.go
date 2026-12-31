@@ -1,8 +1,12 @@
-// Package scan lists the files of a git repository that are safe and useful to index.
+// Package scan lists and reads the files of a folder that are safe and useful to index.
+//
+// All git commands and all file reads of the program go through this package,
+// because it holds the protection against repositories that were prepared to do harm.
 package scan
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,30 +15,136 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"repokin/internal/extract"
+	"repokin/internal/text"
 )
 
 // MaxSize is the largest file that is read. Larger files are data or bundles.
 const MaxSize = 400_000
 
-// ErrNotRepo means the folder is not inside a git work tree.
-var ErrNotRepo = errors.New("not a git repository")
+// maxEntries is how much of a folder without git is looked at.
+const maxEntries = 60_000
 
-// File is one indexable file. Path is relative to the repository root, with slashes.
+var errNotRepo = errors.New("not a git repository")
+
+// File is one indexable file. Path is relative to the root, with slashes.
 type File struct {
 	Path  string
 	Size  int64
 	Mtime int64
 }
 
-// Git runs a read-only git command in dir. It never takes the optional locks,
-// so it cannot collide with the user's own git commands.
-func Git(dir string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// Tree is a git repository, or a folder that may hold several of them.
+type Tree struct {
+	Root string
+	dir  atomic.Pointer[os.Root] // no read can leave this folder, also not through a link
+	git  bool
+	kind map[string]kind // of every path in the last listing
+}
+
+// kind says what a path is good for. The patterns behind it cost more than the
+// rest of a listing, so an answer is kept while the path exists.
+type kind byte
+
+const (
+	other kind = iota + 1
+	wanted
+	defines // the project file of a language, such as go.mod
+)
+
+func kindOf(p string) kind {
+	switch {
+	case project(p):
+		return defines
+	case Wanted(p):
+		return wanted
+	}
+	return other
+}
+
+// Open finds the repository that contains dir. A folder outside of any
+// repository is used as it is, unless it is far too wide to be a project.
+func Open(dir string) (*Tree, error) {
+	root, err := top(dir)
+	if err == nil && Wide(root) { // a home folder that is kept in git, to save its settings
+		err = errNotRepo
+	}
+	t := &Tree{Root: root, git: err == nil}
+	if errors.Is(err, errNotRepo) {
+		if t.Root, err = filepath.Abs(dir); err == nil && Wide(t.Root) {
+			err = fmt.Errorf("%s is not a project folder; start repokin in the project, or add \"-C\", \"/path/to/project\" to its arguments", t.Root)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return t, t.reopen()
+}
+
+// reopen opens the root again when another folder is now at its path, for example
+// after the project was cloned a second time.
+func (t *Tree) reopen() error {
+	if t.current() {
+		return nil
+	}
+	dir, err := os.OpenRoot(t.Root)
+	if err == nil {
+		t.dir.Store(dir) // the old one may still be read from; it is closed when nothing uses it
+	}
+	return err
+}
+
+// current reports whether the open root is the folder that is at its path now.
+func (t *Tree) current() bool {
+	old := t.dir.Load()
+	if old == nil {
+		return false
+	}
+	a, err1 := old.Stat(".")
+	b, err2 := os.Stat(t.Root)
+	return err1 == nil && err2 == nil && os.SameFile(a, b)
+}
+
+// Wide reports whether a folder is the home folder or lies above it.
+func Wide(dir string) bool {
+	if dir == filepath.Dir(dir) {
+		return true
+	}
+	home, err := os.UserHomeDir()
+	return err == nil && holds(dir, home)
+}
+
+// environ is the environment for git. Variables that point git at another
+// repository are removed, and git must neither ask questions nor use the network.
+func environ() []string {
+	drop := map[string]bool{"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true, "GIT_PREFIX": true, "GIT_COMMON_DIR": true, "GIT_OBJECT_DIRECTORY": true, "GIT_ALTERNATE_OBJECT_DIRECTORIES": true, "GIT_NAMESPACE": true}
+	var env []string
+	for _, v := range os.Environ() {
+		if k, _, _ := strings.Cut(v, "="); !drop[k] {
+			env = append(env, v)
+		}
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "LC_ALL=C")
+}
+
+// git runs a read-only git command in dir. It never takes the optional locks, so
+// it cannot collide with the user's own git commands, and it switches off the
+// settings with which a repository could start a program.
+func git(dir string, args ...string) ([]byte, error) { return gitFor(30*time.Second, dir, args...) }
+
+func gitFor(limit time.Duration, dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	c := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false"}, args...)...)
-	c.Dir = dir
+	c := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
+		"-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "color.grep=false", "-c", "safe.bareRepository=explicit"}, args...)...)
+	c.Dir, c.Env, c.WaitDelay = dir, environ(), time.Second
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	out, err := c.Output()
@@ -44,58 +154,271 @@ func Git(dir string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// Root returns the top folder of the repository that holds dir.
-func Root(dir string) (string, error) {
-	out, err := Git(dir, "rev-parse", "--show-toplevel")
+// holds reports whether dir is root or lies inside it.
+func holds(root, dir string) bool {
+	a, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return "", err
+		return false
+	}
+	if dir, err = filepath.Abs(dir); err != nil {
+		return false
+	}
+	b, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(a, b)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// top returns the top folder of the repository that holds dir.
+func top(dir string) (string, error) {
+	out, err := git(dir, "rev-parse", "--show-toplevel")
+	switch {
+	case err == nil:
+		root := filepath.FromSlash(strings.TrimRight(string(out), "\r\n"))
+		if !holds(root, dir) { // core.worktree in the settings of the repository
+			return "", fmt.Errorf("the git settings of %s point to another folder, %s", dir, root)
 		}
-		return "", ErrNotRepo
+		return root, nil
+	case errors.Is(err, exec.ErrNotFound):
+		return "", errors.New("git was not found in PATH")
+	case strings.Contains(err.Error(), "dubious ownership"):
+		return "", errors.New("git refuses this repository because another user owns it; run: git config --global --add safe.directory <path>")
 	}
-	return filepath.FromSlash(strings.TrimSpace(string(out))), nil
+	if _, serr := os.Stat(dir); serr != nil {
+		return "", serr
+	}
+	return "", errNotRepo
 }
 
-// Head returns the current commit, or "" in a repository without commits.
-func Head(root string) string {
-	out, err := Git(root, "rev-parse", "-q", "--verify", "HEAD")
-	if err != nil {
-		return ""
+// Head returns the current commits of the given repositories, see List.
+func (t *Tree) Head(repos []string) string {
+	out := make([]string, len(repos))
+	var wg sync.WaitGroup
+	for i, r := range repos {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, _ := git(filepath.Join(t.Root, filepath.FromSlash(r)), "rev-parse", "-q", "--verify", "HEAD") // fails before the first commit
+			out[i] = r + "=" + strings.TrimSpace(string(b))
+		}()
 	}
-	return strings.TrimSpace(string(out))
+	wg.Wait()
+	return strings.Join(out, " ")
 }
 
-// List returns tracked files plus new files that git does not ignore.
-// Symbolic links are skipped, so no path can lead outside the repository.
-func List(root string) ([]File, error) {
-	out, err := Git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	if err != nil {
-		return nil, err
+// Commit is one change: its title and the files it touched.
+type Commit struct {
+	Title string
+	Files []string
+}
+
+// History returns the paths that were changed together, newest commit first.
+// Commits with a single file or with more than maxFiles say nothing and are left out.
+func (t *Tree) History(repos []string, commits, maxFiles int) []Commit {
+	var all []Commit
+	for _, r := range repos {
+		out, err := git(filepath.Join(t.Root, filepath.FromSlash(r)), "log", "-z", "--no-merges", "--no-renames", "--name-only", "--format=%x01%s", "-n", fmt.Sprint(commits))
+		if err != nil {
+			continue // a repository without commits
+		}
+		for _, c := range strings.Split(string(out), "\x01") {
+			title, names, _ := strings.Cut(c, "\x00")
+			var files []string
+			for _, f := range strings.Split(names, "\x00") {
+				if f = strings.TrimLeft(f, "\n"); f != "" {
+					files = append(files, path.Join(r, f))
+				}
+			}
+			if len(files) >= 2 && len(files) <= maxFiles {
+				all = append(all, Commit{title, files})
+			}
+		}
 	}
-	var files []File
-	seen := map[string]bool{}
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p == "" || seen[p] || !Wanted(p) {
+	return all
+}
+
+// projectFile matches the files that define import names. They are read, never quoted.
+var projectFile = regexp.MustCompile(`(?:^|/)(?:go\.mod|Cargo\.toml|package\.json|(?:tsconfig|jsconfig)(?:\.app|\.base)?\.json)$`)
+
+// Listing is the state of a tree at one moment.
+type Listing struct {
+	Files   []File
+	Project []File   // files that define import names
+	Repos   []string // git repositories inside the tree, "" for the root itself
+	Large   []string // files that would be indexed if they were smaller
+	Partial bool     // the folder has more entries than are looked at
+}
+
+// IsRepo reports whether the root itself is a git repository.
+func (t *Tree) IsRepo() bool { return t.git }
+
+// List returns the files worth indexing: in a repository the tracked files and
+// the new ones that git does not ignore, in other folders everything outside of
+// hidden and generated folders. Symbolic links are skipped.
+func (t *Tree) List() (l Listing, err error) {
+	for range 3 {
+		if err = t.reopen(); err == nil {
+			l, err = t.list()
+		}
+		if t.current() { // otherwise these are the dates of one folder and the open root is another
+			return l, err
+		}
+	}
+	return Listing{}, cmp.Or(err, fmt.Errorf("%s is being replaced; try again", t.Root))
+}
+
+func (t *Tree) list() (Listing, error) {
+	var l Listing
+	var paths []string
+	if t.git {
+		l.Repos = []string{""}
+	} else {
+		paths = t.walk(&l)
+	}
+	lists := make([][]string, len(l.Repos))
+	errs := make([]error, len(l.Repos))
+	var wg sync.WaitGroup
+	for i, r := range l.Repos {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := git(filepath.Join(t.Root, filepath.FromSlash(r)), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+			errs[i] = err
+			for _, p := range strings.Split(string(out), "\x00") {
+				if p != "" {
+					lists[i] = append(lists[i], path.Join(r, p))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if t.git && errs[0] != nil {
+		return l, errs[0]
+	}
+	for _, x := range lists {
+		paths = append(paths, x...)
+	}
+	kinds := make(map[string]kind, len(paths))
+	keep := paths[:0]
+	for _, p := range paths {
+		if kinds[p] != 0 {
+			continue // git lists a file with a conflict more than once
+		}
+		k := t.kind[p]
+		if k == 0 {
+			k = kindOf(p)
+		}
+		if kinds[p] = k; k != other {
+			keep = append(keep, p)
+		}
+	}
+	t.kind = kinds
+	found := make([]File, len(keep))
+	n := min(runtime.NumCPU(), 8)
+	for w := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := w; i < len(keep); i += n {
+				st, err := os.Lstat(filepath.Join(t.Root, filepath.FromSlash(keep[i])))
+				if err == nil && st.Mode().IsRegular() {
+					found[i] = File{keep[i], st.Size(), st.ModTime().UnixNano()}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for _, f := range found {
+		switch {
+		case f.Path == "":
+		case f.Size > MaxSize:
+			if kinds[f.Path] == wanted {
+				l.Large = append(l.Large, f.Path)
+			}
+		case kinds[f.Path] == defines:
+			l.Project = append(l.Project, f)
+		default:
+			l.Files = append(l.Files, f)
+		}
+	}
+	return l, nil
+}
+
+// walk lists a folder that is no repository and collects the repositories in it.
+func (t *Tree) walk(l *Listing) []string {
+	var out []string
+	left := maxEntries
+	queue := []string{""} // breadth first, so that the limit cuts the deepest files
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		entries, err := os.ReadDir(filepath.Join(t.Root, filepath.FromSlash(dir)))
+		if err != nil {
 			continue
 		}
-		seen[p] = true
-		st, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p)))
-		if err != nil || !st.Mode().IsRegular() || st.Size() > MaxSize {
+		if left -= len(entries); left < 0 {
+			l.Partial = true
+			break
+		}
+		repo := false
+		for _, e := range entries {
+			repo = repo || dir != "" && e.Name() == ".git"
+		}
+		if repo {
+			l.Repos = append(l.Repos, dir)
 			continue
 		}
-		files = append(files, File{p, st.Size(), st.ModTime().UnixNano()})
+		for _, e := range entries {
+			p := path.Join(dir, e.Name())
+			switch {
+			case e.Name()[0] == '.':
+			case e.IsDir():
+				if !skipDir.MatchString(p + "/") {
+					queue = append(queue, p)
+				}
+			case e.Type().IsRegular():
+				out = append(out, p)
+			}
+		}
 	}
-	return files, nil
+	sort.Strings(out)
+	return out
 }
 
-var codeExt = map[string]bool{
-	".php": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".mjs": true, ".cjs": true, ".mts": true, ".cts": true,
-	".vue": true, ".svelte": true, ".css": true, ".scss": true, ".go": true, ".py": true, ".rb": true, ".rs": true, ".java": true,
-	".kt": true, ".cs": true, ".c": true, ".h": true, ".cc": true, ".cpp": true, ".hpp": true, ".swift": true, ".dart": true,
-	".ex": true, ".exs": true, ".scala": true, ".sh": true, ".lua": true, ".md": true, ".graphql": true, ".proto": true, ".twig": true,
+func project(p string) bool { return projectFile.MatchString(p) && !skipDir.MatchString(p) }
+
+// Grep lists files that name a word and are not indexed: data and text files,
+// generated code and code that is too large. Bundles and folders of other people's
+// code are left out. It reports false when the search did not finish.
+func (t *Tree) Grep(repos []string, word string, fold bool, indexed func(string) bool) ([]string, bool) {
+	args := []string{"grep", "-z", "-I", "-l", "-w", "-F", "--untracked", "--no-recurse-submodules", "--no-textconv"}
+	if fold {
+		args = append(args, "-i")
+	}
+	var files []string
+	ok := len(repos) > 0
+	for _, r := range repos {
+		out, err := gitFor(400*time.Millisecond, filepath.Join(t.Root, filepath.FromSlash(r)), append(args, "-e", word)...)
+		var code *exec.ExitError
+		if err != nil && !(errors.As(err, &code) && code.ExitCode() == 1) { // 1 says that nothing was found
+			ok = false
+			continue
+		}
+		for _, p := range strings.Split(string(out), "\x00") {
+			full := path.Join(r, p)
+			if p != "" && visible(p) && !indexed(full) && !Secret(p) && !skipDir.MatchString(p) && !bundle.MatchString(path.Base(p)) {
+				files = append(files, full)
+			}
+		}
+	}
+	return files, ok
 }
 
+var tplDir = regexp.MustCompile(`(?:^|/)(?:templates?|views|layouts|partials|_includes|_layouts)/`)
 var skipDir = regexp.MustCompile(`(?:^|/)(?:vendor|node_modules|bower_components|dist|\.next|\.nuxt|\.svelte-kit|coverage|__pycache__|\.venv|venv|target|third_party)/|^public/(?:build|assets|plugins|css|js|fonts|vendor)/|(?:^|/)wp-(?:admin|includes)/`)
+var bundle = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|^_ide_helper|^CHANGELOG`)
 var skipName = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|\.generated\.|\.pb\.go$|^_ide_helper|^CHANGELOG`)
 
 // secretName matches files that hold credentials by convention. They are never opened.
@@ -113,17 +436,73 @@ func Secret(p string) bool {
 
 // Wanted reports whether a path is code or documentation worth reading.
 func Wanted(p string) bool {
-	return codeExt[strings.ToLower(path.Ext(p))] && !skipDir.MatchString(p) && !skipName.MatchString(path.Base(p)) && !Secret(p)
+	if !visible(p) {
+		return false
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case "":
+		return false
+	case ".html": // elsewhere these are exports and reports
+		if !strings.HasSuffix(p, ".component.html") && !tplDir.MatchString(p) {
+			return false
+		}
+	}
+	return extract.Lang(p) != "" && !skipDir.MatchString(p) && !skipName.MatchString(path.Base(p)) && !Secret(p)
 }
 
-// Read returns the content of a listed file. Binary content gives "".
-func Read(root, p string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+// visible reports whether a name has no control or invisible characters. A line
+// break in a file name could otherwise add its own lines to an answer.
+func visible(p string) bool { return text.Visible(p) == p && !strings.ContainsAny(p, "\n\t") }
+
+// Read returns the text of a file, or "" when it is no text. A link is not read,
+// and no path can lead out of the root.
+func (t *Tree) Read(p string) (string, error) {
+	r := t.Reader()
+	defer r.Close()
+	return r.Read(p)
+}
+
+// Reader reads many files. It keeps the folder of the last file open, as
+// opening every folder on the way to a file takes longer than reading it.
+type Reader struct {
+	t   *Tree
+	in  string
+	dir *os.Root
+}
+
+func (t *Tree) Reader() *Reader { return &Reader{t: t} }
+
+func (r *Reader) Close() {
+	if r.dir != nil && r.in != "" {
+		r.dir.Close()
+	}
+	r.dir = nil
+}
+
+func (r *Reader) Read(p string) (string, error) {
+	in, name := path.Split(p)
+	if r.dir == nil || r.in != in {
+		r.Close()
+		if r.dir, r.in = r.t.dir.Load(), in; in != "" {
+			var err error
+			if r.dir, err = r.dir.OpenRoot(filepath.FromSlash(strings.TrimSuffix(in, "/"))); err != nil {
+				r.dir = nil
+				return "", err
+			}
+		}
+	}
+	if st, err := r.dir.Lstat(name); err != nil {
+		return "", err
+	} else if !st.Mode().IsRegular() || st.Size() > MaxSize { // also a pipe, which would block
+		return "", nil
+	}
+	b, err := r.dir.ReadFile(name)
 	if err != nil {
 		return "", err
 	}
 	if len(b) > MaxSize || bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {
 		return "", nil
 	}
+	b = bytes.TrimPrefix(b, []byte("\ufeff")) // a mark of Windows editors that would hide the first line
 	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
 }

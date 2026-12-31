@@ -1,19 +1,18 @@
 package extract
 
 import (
+	"path"
 	"regexp"
 	"strings"
 )
 
 var (
-	jsImport = regexp.MustCompile("(?:^|[\\s;}])(?:import|export)\\s[^'\"`;]*?from\\s*['\"]([^'\"\\n]+)['\"]|(?:^|[\\s;}])import\\s*['\"]([^'\"\\n]+)['\"]|\\b(?:import|require)\\(\\s*(?:/\\*.*?\\*/\\s*)?['\"]([^'\"\\n]+)['\"]\\s*\\)")
-	jsTop    = regexp.MustCompile(`(?m)^(\s{0,2})(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function\s*\*?|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)`)
-	jsMethod = regexp.MustCompile(`(?m)^(\s+)(?:(?:public|private|protected|static|readonly|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\([^;\n]*(?:\{|,|\()\s*$`)
-	jsURL    = regexp.MustCompile("(?:\\.(get|post|put|patch|delete)\\(\\s*)?(?:'(/[A-Za-z][^'\\s]*)'|\"(/[A-Za-z][^\"\\s]*)\"|`(/[A-Za-z][^`\\s]*)`)")
-	jsRoute  = regexp.MustCompile(`\broute\(\s*['"]([\w.\-]+)['"]`)
-	tplVar   = regexp.MustCompile(`\$\{[^}]*\}`)
-	fnValue  = regexp.MustCompile(`^\s*(?::[^=]*)?=\s*(?:async\s*)?(?:function\b|\([^)]*\)?|[\w$]+\s*=>|(?:React\.)?(?:useCallback|memo|forwardRef|lazy)\b)`)
-	notName  = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|function|constructor|else|do|try|await|new|typeof)$`)
+	jsTop     = regexp.MustCompile(`(?m)^( {0,4}|\t{0,2})(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:const\s+)?(function\s*\*?|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)`)
+	jsMethod  = regexp.MustCompile(`(?m)^(\s+)(?:(?:public|private|protected|static|readonly|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\((?:[^;\n]*(?:\{|,|\())?\s*$`)
+	twoSpaces = regexp.MustCompile(`(?m)^  [^\s*]`)
+	tplVar    = regexp.MustCompile(`\$\{[^}]*\}`)
+	fnValue   = regexp.MustCompile(`^\s*(?::[^=]*)?=\s*(?:async\s*)?(?:function\b|\([^)]*\)?|[\w$]+\s*=>|(?:React\.)?(?:useCallback|memo|forwardRef|lazy)\b)`)
+	notName   = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|function|constructor|else|do|try|await|new|typeof)$`)
 )
 
 func parseJS(f *File, src string) {
@@ -21,8 +20,8 @@ func parseJS(f *File, src string) {
 	lines := strings.Split(bare, "\n")
 	ix := newLineIndex(src)
 	if t := strings.TrimSpace(src); strings.HasPrefix(t, "/**") {
-		if j := strings.Index(t, "*/"); j > 0 {
-			f.Role = firstSentence(t[3:j])
+		if doc, _, ok := strings.Cut(t[3:], "*/"); ok {
+			f.Role = firstSentence(doc)
 		}
 	} else if strings.HasPrefix(t, "// ") {
 		var d []string
@@ -34,15 +33,21 @@ func parseJS(f *File, src string) {
 		}
 		f.Role = firstSentence(strings.Join(d, "\n"))
 	}
-	inClass := false
-	for _, m := range jsTop.FindAllStringSubmatchIndex(bare, -1) {
+	deep := 4 // functions inside a component are what an agent has to open
+	if strings.Contains(src, "\n  ") && twoSpaces.MatchString(bare) {
+		deep = 2
+	}
+	for _, m := range near(jsTop, bare, 200, "function", "class", "interface", "type", "enum", "const", "let", "var") {
 		ind, kw, name := strings.TrimLeft(bare[m[2]:m[3]], "\n"), strings.Fields(bare[m[4]:m[5]])[0], bare[m[6]:m[7]]
+		if name == "extends" || name == "implements" { // export default class extends Controller
+			name = strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
+		}
 		kind := "const"
 		switch kw {
 		case "function", "function*":
 			kind = "func"
 		case "class":
-			kind, inClass = "class", true
+			kind = "class"
 		case "interface", "type", "enum":
 			kind = "type"
 		default:
@@ -50,35 +55,99 @@ func parseJS(f *File, src string) {
 				kind = "func"
 			}
 		}
-		if len(ind) > 0 && kind != "func" {
+		if len(ind) > 0 && kind != "func" || len(ind) > deep {
 			continue // locals of a function are noise
 		}
 		a := ix.at(m[6])
-		f.Syms = append(f.Syms, Symbol{name, kind, a, jsEnd(lines, a, ind)})
+		f.Syms = append(f.Syms, Symbol{name, kind, "", a, jsEnd(lines, a, ind)})
 	}
-	if inClass {
+	member := map[int]string{} // lines inside of classes, and how far the members are indented
+	for _, y := range f.Syms {
+		if y.Kind != "class" {
+			continue
+		}
+		ind, body := "", lines[min(y.Start, len(lines)):min(y.End, len(lines))]
+		for _, l := range body {
+			if t := strings.TrimLeft(l, " \t"); t != "" && len(l) > len(t) && (ind == "" || len(l)-len(t) < len(ind)) {
+				ind = l[:len(l)-len(t)]
+			}
+		}
+		for i := range body {
+			member[y.Start+1+i] = ind
+		}
+	}
+	if len(member) > 0 {
 		for _, m := range jsMethod.FindAllStringSubmatchIndex(bare, -1) {
-			ind, name := bare[m[2]:m[3]], bare[m[4]:m[5]]
+			ind, name, a := bare[m[2]:m[3]], bare[m[4]:m[5]], ix.at(m[4])
 			ind = ind[strings.LastIndexByte(ind, '\n')+1:]
-			if len(ind) > 4 || notName.MatchString(name) {
+			if ind == "" || member[a] != ind || notName.MatchString(name) {
 				continue
 			}
-			a := ix.at(m[4])
 			if e := jsEnd(lines, a, ind); e > a {
-				f.Syms = append(f.Syms, Symbol{name, "func", a, e})
+				f.Syms = append(f.Syms, Symbol{name, "func", "", a, e})
 			}
 		}
 	}
-	for _, m := range jsImport.FindAllStringSubmatch(code, -1) {
-		f.Refs = append(f.Refs, Ref{Kind: Module, Name: m[1] + m[2] + m[3]})
-	}
-	for _, m := range jsURL.FindAllStringSubmatch(code, -1) {
-		f.Refs = append(f.Refs, Ref{URL, tplVar.ReplaceAllString(m[2]+m[3]+m[4], "1"), m[1]})
-	}
-	for _, m := range jsRoute.FindAllStringSubmatch(code, -1) {
-		f.Refs = append(f.Refs, Ref{Kind: RouteName, Name: m[1]})
+	jsStrings(f, code)
+}
+
+// jsStrings collects imports, URLs and route names. It looks at every string
+// once and decides by the text in front of it.
+func jsStrings(f *File, s string) {
+	for i := 0; i < len(s); i++ {
+		q := s[i]
+		if q != '\'' && q != '"' && q != '`' || i+1 == len(s) {
+			continue
+		}
+		k := before(s, i)
+		fn, call := "", k >= 0 && s[k] == '('
+		if call {
+			fn = s[wordBefore(s, k):k]
+		} else if k >= 0 {
+			fn = s[wordBefore(s, k+1) : k+1]
+		}
+		if s[i+1] == '/' && i+2 < len(s) && letter(s[i+2]) {
+			j := i + 2
+			for j < len(s) && s[j] != q && s[j] > ' ' {
+				j++
+			}
+			if j < len(s) && s[j] == q {
+				verb := ""
+				if a := k - len(fn); call && a > 0 && s[a-1] == '.' {
+					switch fn {
+					case "get", "post", "put", "patch", "delete":
+						verb = fn
+					}
+				}
+				f.Refs = append(f.Refs, Ref{URL, tplVar.ReplaceAllString(s[i+1:j], "1"), verb})
+				i = j
+			}
+			continue
+		}
+		if q == '`' || fn != "from" && fn != "import" && fn != "require" && fn != "route" || fn == "route" != call && fn != "import" && fn != "require" {
+			continue
+		}
+		j := i + 1
+		for j < len(s) && s[j] != q && s[j] != '\n' {
+			j++
+		}
+		if j == i+1 || j == len(s) || s[j] != q {
+			continue
+		}
+		switch str := s[i+1 : j]; {
+		case fn == "route":
+			if strings.Trim(str, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == "" {
+				f.Refs = append(f.Refs, Ref{Kind: RouteName, Name: str})
+			}
+		case strings.ContainsAny(str, " (){};,<>=+*?|&") || str[0] < '#': // text between two other strings
+		case fn != "require" || call:
+			f.Refs = append(f.Refs, Ref{Kind: Module, Name: str})
+		}
+		i = j
 	}
 }
+
+func letter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 // jsEnd finds the last line of a top-level statement that starts on line a.
 // Formatted code closes a statement at the indentation it started with, which
@@ -94,21 +163,41 @@ func jsEnd(lines []string, a int, ind string) int {
 		}
 	}
 	t := strings.TrimRight(lines[a-1], " \t")
-	if depth <= 0 && !strings.HasSuffix(t, "=") && !strings.HasSuffix(t, "=>") && !strings.HasSuffix(t, "|") {
+	if depth <= 0 && !goesOn(t) && strings.Count(t, "`")%2 == 0 && !deeper(lines, a, ind) && !(a < len(lines) && strings.TrimSpace(lines[a]) == "{") {
 		return a
 	}
+	last := a
 	for i := a; i < len(lines); i++ {
 		l := lines[i]
 		t := strings.TrimSpace(l)
-		if t == "" || len(l)-len(strings.TrimLeft(l, " \t")) > len(ind) {
+		if t == "" {
 			continue
 		}
-		if c := t[0]; c != '}' && c != ')' && c != ']' && c != '`' {
-			return i // the next statement began: the block ended just above
+		if len(l)-len(strings.TrimLeft(l, " \t")) > len(ind) {
+			last = i + 1
+			continue
 		}
-		if e := t[len(t)-1]; e != '{' && e != '(' && e != '[' && e != ',' && !strings.HasSuffix(t, "=>") && !strings.HasSuffix(t, "=") {
-			return i + 1
+		if strings.IndexByte("{})]`>|&", t[0]) < 0 {
+			return last // the next statement began
+		}
+		last = i + 1
+		if e := t[len(t)-1]; e != '{' && e != '(' && e != '[' && e != ',' && !goesOn(t) {
+			return last
 		}
 	}
-	return len(lines)
+	return last
+}
+
+// deeper reports whether the line behind line a is indented more than ind.
+func deeper(lines []string, a int, ind string) bool {
+	if a >= len(lines) {
+		return false
+	}
+	t := strings.TrimLeft(lines[a], " \t")
+	return t != "" && len(lines[a])-len(t) > len(ind)
+}
+
+// goesOn reports whether a statement cannot end with the line t.
+func goesOn(t string) bool {
+	return t != "" && strings.IndexByte("=|&<", t[len(t)-1]) >= 0 || strings.HasSuffix(t, "=>")
 }

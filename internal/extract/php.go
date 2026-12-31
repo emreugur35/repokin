@@ -8,23 +8,16 @@ import (
 var (
 	phpNS     = regexp.MustCompile(`(?m)^\s*(?:<\?php\s+)?namespace\s+([\w\\]+)\s*[;{]`)
 	phpUse    = regexp.MustCompile(`(?m)^use\s+([^;(]+);`)
+	phpAttr   = regexp.MustCompile(`(?:\s|#\[[^\n]*\]|\b(?:abstract|final|readonly)\b)+$`)
 	phpClass  = regexp.MustCompile(`(?m)^[ \t]*(?:(?:abstract|final|readonly)\s+)*(class|interface|trait|enum)\s+(\w+)`)
 	phpFunc   = regexp.MustCompile(`(?m)^[ \t]*(?:(?:abstract|final|public|protected|private|static)\s+)*function\s+&?(\w+)\s*\(`)
 	phpConst  = regexp.MustCompile(`(?m)^[ \t]*(?:(?:final|public|protected|private)\s+)*const\s+(?:[\w|?\\]+\s+)?([A-Z]\w*)\s*=`)
 	phpFQCN   = regexp.MustCompile(`\\?[A-Z]\w*(?:\\\w+)+`)
-	phpBare   = regexp.MustCompile(`[A-Z]\w*`)
-	phpDoc    = regexp.MustCompile(`/\*\*([\s\S]*?)\*/\s*(?:#\[[^\n]*\]\s*)*(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s`)
 	phpTable  = regexp.MustCompile(`\$table\s*=\s*['"](\w+)['"]`)
-	phpSchema = regexp.MustCompile(`Schema::(?:create|table)\(\s*['"](\w+)['"]`)
-	phpConfig = regexp.MustCompile(`\bconfig\(\s*\[?\s*['"]([\w\-]+)[.'"]`)
-	phpRoute  = regexp.MustCompile(`\b(?:route|to_route|signedRoute|temporarySignedRoute)\(\s*['"]([\w.\-]+)['"]`)
-	phpView   = regexp.MustCompile(`(?:\bview|View::make|loadView|->view|->markdown|->text)\(\s*['"]([\w.\-/:]+)['"]|\b(?:view|markdown|html|text):\s*['"]([\w\-]+(?:\.[\w\-]+)*)['"]`)
-	phpDotted = regexp.MustCompile(`['"]([a-z][\w\-]*(?:\.[\w\-]+)+)['"]`)
-	phpPage   = regexp.MustCompile(`(?:Inertia::render|\binertia|->component)\(\s*['"]([\w/\-]+)['"]`)
 	phpInc    = regexp.MustCompile(`\b(?:require|include)(?:_once)?\b[^;'"\n]*['"]([^'"\n]+\.php)['"]`)
 	phpPart   = regexp.MustCompile(`\bget_template_part\(\s*['"]([^'"\n]+)['"](?:\s*,\s*['"]([^'"\n]+)['"])?`)
 	testURL   = regexp.MustCompile(`->(get|post|put|patch|delete)(?:Json)?\(\s*(?:'(/?[^'\n]*)'|"(/?[^"\n]*)")`)
-	phpVar    = regexp.MustCompile(`\{\$[^}]+\}|\$\w+(?:->\w+)*`)
+	phpVar    = regexp.MustCompile(`\{\$[^{}]+\}|\$\w+(?:->\w+)*`)
 	bladeInc  = regexp.MustCompile(`@(?:extends|include|includeIf|includeFirst|component|each|livewire)\(\s*\[?\s*['"]([\w.\-/:]+)['"]|@include(?:When|Unless)\([^,\n]+,\s*['"]([\w.\-/:]+)['"]`)
 	bladeComp = regexp.MustCompile(`<x-([a-z][\w.\-]*)`)
 	bladeCmt  = regexp.MustCompile(`\{\{--([\s\S]*?)--\}\}`)
@@ -49,19 +42,15 @@ func notBefore(s string, i int) bool {
 func parsePHP(f *File, src string) {
 	code, bare := blank(src, true)
 	ix := newLineIndex(src)
-	if m := phpDoc.FindStringSubmatch(src); m != nil {
-		if i := strings.LastIndex(m[1], "/**"); i >= 0 {
-			m[1] = m[1][i+3:]
-		}
-		f.Role = firstSentence(m[1])
-	}
-	if m := phpNS.FindStringSubmatch(bare); m != nil {
-		f.Namespace = m[1]
+	if m := near(phpNS, bare, 200, "namespace"); m != nil {
+		f.Namespace = group(bare, m[0], 1)
 	}
 	match := braces(bare)
+	left := 4 * len(bare)         // in broken code no header may end, and each would be read to the end of the file
 	block := func(from int) int { // end line of the body that opens after from
 		depth := 0
-		for i := from; i < len(bare); i++ {
+		for i := from; i < len(bare) && left > 0; i++ {
+			left--
 			switch bare[i] {
 			case '(', '[':
 				depth++
@@ -82,28 +71,31 @@ func parsePHP(f *File, src string) {
 		}
 		return ix.at(from)
 	}
-	for _, m := range phpClass.FindAllStringSubmatchIndex(bare, -1) {
+	for _, m := range near(phpClass, bare, 200, "class", "interface", "trait", "enum") {
 		n := bare[m[4]:m[5]]
+		if f.Role == "" && len(f.Classes) < 20 {
+			f.Role = docBefore(src, m[2])
+		}
 		f.Classes = append(f.Classes, n)
-		f.Syms = append(f.Syms, Symbol{n, "class", ix.at(m[2]), block(m[5])})
+		f.Syms = append(f.Syms, Symbol{n, "class", "", ix.at(m[2]), block(m[5])})
 	}
-	for _, m := range phpFunc.FindAllStringSubmatchIndex(bare, -1) {
+	for _, m := range near(phpFunc, bare, 200, "function") {
 		if n := bare[m[2]:m[3]]; n != "__construct" {
-			f.Syms = append(f.Syms, Symbol{n, "func", ix.at(m[2]), block(m[3])})
+			f.Syms = append(f.Syms, Symbol{n, "func", "", ix.at(m[2]), block(m[3])})
 		}
 	}
-	for _, m := range phpConst.FindAllStringSubmatchIndex(bare, -1) {
-		f.Syms = append(f.Syms, Symbol{bare[m[2]:m[3]], "const", ix.at(m[2]), block(m[3])})
+	for _, m := range near(phpConst, bare, 200, "const") {
+		f.Syms = append(f.Syms, Symbol{bare[m[2]:m[3]], "const", "", ix.at(m[2]), block(m[3])})
 	}
 
 	imported := map[string]string{}
-	for _, m := range phpUse.FindAllStringSubmatch(bare, -1) {
-		for _, u := range splitUse(m[1]) {
+	for _, m := range near(phpUse, bare, 4000, "use ", "use\t") {
+		for _, u := range splitUse(group(bare, m, 1)) {
 			imported[u.alias] = u.name
 			f.Refs = append(f.Refs, Ref{Kind: Class, Name: u.name})
 		}
 	}
-	for _, m := range phpFQCN.FindAllStringIndex(bare, -1) {
+	for _, m := range near(phpFQCN, bare, 0, "\\") {
 		n := bare[m[0]:m[1]]
 		if m[0] > 0 && (word(bare[m[0]-1]) || bare[m[0]-1] == '$' || bare[m[0]-1] == '\\') || strings.TrimPrefix(n, "\\") == f.Namespace {
 			continue
@@ -120,9 +112,16 @@ func parsePHP(f *File, src string) {
 		f.Refs = append(f.Refs, Ref{Kind: Class, Name: strings.TrimPrefix(n, "\\")})
 	}
 	seen := map[string]bool{}
-	for _, m := range phpBare.FindAllStringIndex(bare, -1) {
-		n := bare[m[0]:m[1]]
-		if seen[n] || imported[n] != "" || notBefore(bare, m[0]) || m[1] < len(bare) && bare[m[1]] == '\\' {
+	for i := 0; i < len(bare); i++ {
+		if !word(bare[i]) {
+			continue
+		}
+		a := i
+		for i < len(bare) && word(bare[i]) {
+			i++
+		}
+		n := bare[a:i]
+		if n[0] < 'A' || n[0] > 'Z' || seen[n] || imported[n] != "" || notBefore(bare, a) || i < len(bare) && bare[i] == '\\' {
 			continue
 		}
 		seen[n] = true
@@ -165,44 +164,117 @@ func splitUse(s string) []use {
 	return out
 }
 
-// phpStrings collects references that live in string arguments.
+// docBefore returns the first sentence of the comment that stands directly above position i.
+func docBefore(src string, i int) string {
+	head := src[:i]
+	if m := phpAttr.FindStringIndex(head[max(0, i-600):]); m != nil {
+		head = head[:max(0, i-600)+m[0]]
+	}
+	head, ok := strings.CutSuffix(head, "*/")
+	a := strings.LastIndex(head, "/**")
+	if !ok || a < 0 {
+		return ""
+	}
+	return firstSentence(head[a+3:])
+}
+
+func pathChar(c byte) bool {
+	return word(c) && c < 0x80 || c == '.' || c == '-' || c == '/' || c == ':'
+}
+
+// dotted reports whether s is a lower-case name with at least one dot, as "mail.welcome".
+func dotted(s string) bool {
+	return s[0] >= 'a' && s[0] <= 'z' && strings.IndexByte(s, '.') > 0 && names(s)
+}
+
+// names reports whether s consists of plain names separated by single dots.
+func names(s string) bool {
+	return !strings.ContainsAny(s, "/:") && !strings.Contains(s, "..") && s[0] != '.' && s[len(s)-1] != '.'
+}
+
+// phpStrings collects references that live in string arguments. It looks at
+// every string once and decides by the text in front of it.
 func phpStrings(f *File, s string) {
-	add := func(k RefKind, n string) { f.Refs = append(f.Refs, Ref{Kind: k, Name: n}) }
-	for _, m := range phpPage.FindAllStringSubmatch(s, -1) {
-		add(Page, m[1])
-	}
-	for _, m := range phpView.FindAllStringSubmatch(s, -1) {
-		add(View, m[1]+m[2])
-	}
-	for _, m := range phpDotted.FindAllStringSubmatch(s, -1) {
-		add(MaybeView, m[1])
-	}
-	if !strings.HasPrefix(f.Path, "routes/") {
-		for _, m := range phpRoute.FindAllStringSubmatch(s, -1) {
-			add(RouteName, m[1])
+	var found [DocPath + 1][]string
+	inRoutes, inConfig := strings.HasPrefix(f.Path, "routes/"), strings.HasPrefix(f.Path, "config/")
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\'' && s[i] != '"' {
+			continue
+		}
+		j := i + 1
+		for j < len(s) && pathChar(s[j]) {
+			j++
+		}
+		if j == i+1 {
+			continue
+		}
+		str := s[i+1 : j]
+		closed := j < len(s) && (s[j] == '\'' || s[j] == '"')
+		if closed && dotted(str) {
+			found[MaybeView] = append(found[MaybeView], str)
+		}
+		k := before(s, i)
+		list := k >= 0 && s[k] == '['
+		if list {
+			k = before(s, k)
+		}
+		if k < 0 {
+			continue
+		}
+		a := wordBefore(s, k)
+		fn, lead := s[a:k], s[max(0, a-9):a]
+		switch {
+		case s[k] == ':' && closed && !list:
+			if (fn == "view" || fn == "markdown" || fn == "html" || fn == "text") && names(str) {
+				found[View] = append(found[View], str)
+			}
+			continue
+		case s[k] != '(' || fn == "":
+			continue
+		case fn == "config" && !inConfig:
+			if n, _, _ := strings.Cut(str, "."); (closed || len(n) < len(str)) && n != "" && !strings.ContainsAny(n, "/:") {
+				found[Config] = append(found[Config], n)
+			}
+			continue
+		case list || !closed:
+			continue
+		}
+		member := strings.HasSuffix(lead, "->")
+		switch {
+		case fn == "render" && strings.HasSuffix(lead, "Inertia::"), fn == "inertia", fn == "component" && member:
+			if !strings.ContainsAny(str, ".:") {
+				found[Page] = append(found[Page], str)
+			}
+		case fn == "view", fn == "make" && strings.HasSuffix(lead, "View::"), strings.HasSuffix(fn, "loadView"), member && (fn == "markdown" || fn == "text"):
+			found[View] = append(found[View], str)
+		case fn == "route", fn == "to_route", fn == "signedRoute", fn == "temporarySignedRoute":
+			if !inRoutes && !strings.ContainsAny(str, "/:") {
+				found[RouteName] = append(found[RouteName], str)
+			}
+		case (fn == "create" || fn == "table") && strings.HasSuffix(lead, "Schema::"):
+			if !strings.ContainsAny(str, ".-/:") {
+				found[Table] = append(found[Table], str)
+			}
 		}
 	}
-	if !strings.HasPrefix(f.Path, "config/") {
-		for _, m := range phpConfig.FindAllStringSubmatch(s, -1) {
-			add(Config, m[1])
+	for _, m := range near(phpInc, s, 300, "require", "include") {
+		found[Include] = append(found[Include], group(s, m, 1))
+	}
+	for _, m := range near(phpPart, s, 300, "get_template_part") {
+		if v := group(s, m, 2); v != "" {
+			found[Include] = append(found[Include], group(s, m, 1)+"-"+v+".php")
+		}
+		found[Include] = append(found[Include], group(s, m, 1)+".php")
+	}
+	for _, k := range [...]RefKind{Page, View, MaybeView, RouteName, Config, Table, Include} { // named views come before guesses
+		for _, n := range found[k] {
+			f.Refs = append(f.Refs, Ref{Kind: k, Name: n})
 		}
 	}
-	for _, m := range phpSchema.FindAllStringSubmatch(s, -1) {
-		add(Table, m[1])
-	}
-	for _, m := range phpInc.FindAllStringSubmatch(s, -1) {
-		add(Include, m[1])
-	}
-	for _, m := range phpPart.FindAllStringSubmatch(s, -1) {
-		if m[2] != "" {
-			add(Include, m[1]+"-"+m[2]+".php")
-		}
-		add(Include, m[1]+".php")
-	}
-	if IsTest(f.Path) {
-		for _, m := range testURL.FindAllStringSubmatch(s, -1) {
-			if u := phpVar.ReplaceAllString(m[2]+m[3], "1"); !strings.Contains(u, "://") {
-				f.Refs = append(f.Refs, Ref{URL, "/" + strings.TrimPrefix(u, "/"), m[1]})
+	if f.Test {
+		for _, m := range near(testURL, s, 300, "->get", "->post", "->put", "->patch", "->delete") {
+			if u := phpVar.ReplaceAllString(group(s, m, 2)+group(s, m, 3), "1"); !strings.Contains(u, "://") {
+				f.Refs = append(f.Refs, Ref{URL, "/" + strings.TrimPrefix(u, "/"), group(s, m, 1)})
 			}
 		}
 	}
@@ -213,14 +285,14 @@ func parseBlade(f *File, src string) {
 		f.Role = firstSentence(src[m[2]:m[3]])
 	}
 	s := bladeCmt.ReplaceAllStringFunc(src, func(c string) string { return strings.Repeat("\n", strings.Count(c, "\n")) })
-	for _, m := range bladeInc.FindAllStringSubmatch(s, -1) {
-		f.Refs = append(f.Refs, Ref{Kind: View, Name: m[1] + m[2]})
+	for _, m := range near(bladeInc, s, 300, "@extends", "@include", "@component", "@each", "@livewire") {
+		f.Refs = append(f.Refs, Ref{Kind: View, Name: group(s, m, 1) + group(s, m, 2)})
 	}
-	for _, m := range bladeComp.FindAllStringSubmatch(s, -1) {
-		f.Refs = append(f.Refs, Ref{Kind: Component, Name: strings.TrimRight(m[1], ".-")})
+	for _, m := range near(bladeComp, s, 0, "<x-") {
+		f.Refs = append(f.Refs, Ref{Kind: Component, Name: strings.TrimRight(group(s, m, 1), ".-")})
 	}
-	for _, m := range phpFQCN.FindAllString(s, -1) {
-		f.Refs = append(f.Refs, Ref{Kind: Class, Name: strings.TrimPrefix(m, "\\")})
+	for _, m := range near(phpFQCN, s, 0, "\\") {
+		f.Refs = append(f.Refs, Ref{Kind: Class, Name: strings.TrimPrefix(s[m[0]:m[1]], "\\")})
 	}
 	phpStrings(f, s)
 }

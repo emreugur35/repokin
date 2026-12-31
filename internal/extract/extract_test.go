@@ -3,6 +3,7 @@ package extract
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func sym(t *testing.T, f *File, name string, a, b int) {
@@ -128,12 +129,17 @@ func TestDocAndGo(t *testing.T) {
 
 // Broken input must never panic or lose the line structure.
 func FuzzParse(f *testing.F) {
-	for _, s := range []string{"<?php /*", "<?php '", "`${`", "<<<X\n", "a/[", "<?php Route::get('", "{{--", "const a = {"} {
+	for _, s := range []string{"<?php /*", "<?php '", "`${`", "<<<X\n", "a/[", "<?php Route::get('", "{{--", "const a = {",
+		"\"\"\"", "'\\", "r#\"", "/*", "--[[", "=begin\n", "class A\n  def b", "fn a() -> Vec<'a, {", "[A]\nclass B", "@a\n@b\nfun c() =", "package a\nfunc (", "x = [\n1,\n2", "impl A for", "{% include \""} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.go"} {
-			got := Parse(p, s)
+		for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.go", "a.py", "a.java", "a.kt", "a.scala", "a.cs", "a.cc", "a.rs", "a.rb", "a.swift", "a.dart", "a.ex", "a.lua", "a.sh", "a.proto", "a.graphql", "a.scss", "views/a.html", "a.vue"} {
+			t0 := time.Now()
+			got := parse(p, s)
+			if d := time.Since(t0); d > 2*time.Second && !raceOn {
+				t.Fatalf("%s took %v", p, d)
+			}
 			for _, y := range got.Syms {
 				if y.Start < 1 || y.End < y.Start || y.End > strings.Count(s, "\n")+1 {
 					t.Fatalf("%s: bad range %+v", p, y)
@@ -144,6 +150,12 @@ func FuzzParse(f *testing.F) {
 			c, b := blank(s, php)
 			if len(c) != len(s) || len(b) != len(s) || strings.Count(b, "\n") != strings.Count(s, "\n") {
 				t.Fatal("blank changed the layout")
+			}
+		}
+		for lang, st := range styles {
+			c, b := blankFor(s, st)
+			if len(c) != len(s) || len(b) != len(s) || strings.Count(b, "\n") != strings.Count(s, "\n") {
+				t.Fatalf("%s: blankFor changed the layout", lang)
 			}
 		}
 	})

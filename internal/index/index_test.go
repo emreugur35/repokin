@@ -103,7 +103,7 @@ func TestAnswers(t *testing.T) {
 		}
 	}
 	s, err = ix.Related("app/Models/Order.php", "total", 0)
-	if err != nil || !strings.Contains(s, "OrderController.php:8") {
+	if err != nil || !strings.Contains(s, "OrderController.php\n  8 [show] return Inertia::render(") {
 		t.Errorf("usage: %v\n%s", err, s)
 	}
 	s, err = ix.Outline("Order.php", 0)
@@ -188,11 +188,5 @@ func TestBudgetAndRepeat(t *testing.T) {
 	}
 	if a, b := find(t, ix, "order", "total"), find(t, other, "order", "total"); a != b {
 		t.Errorf("two answers differ:\n%s\n---\n%s", a, b)
-	}
-}
-
-func TestNotARepo(t *testing.T) {
-	if _, err := Open(t.TempDir()); err == nil {
-		t.Error("a plain folder was accepted")
 	}
 }

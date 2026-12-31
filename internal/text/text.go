@@ -20,7 +20,8 @@ func set(s string) map[string]bool {
 // IsStop reports whether a stemmed word carries no search value.
 func IsStop(w string) bool { return stop[w] }
 
-func stem(w string) string {
+// Stem returns the form under which a lower-case word is indexed.
+func Stem(w string) string {
 	switch {
 	case len(w) > 4 && strings.HasSuffix(w, "ies"):
 		return w[:len(w)-3] + "y"
@@ -76,7 +77,7 @@ func EachWord(s string, f func(string)) {
 		} else {
 			w = s[a:b]
 		}
-		f(stem(strings.ToLower(w)))
+		f(Stem(strings.ToLower(w)))
 	}
 	start := -1
 	for i := 0; i < n; i++ {
@@ -126,45 +127,106 @@ func Tokens(s string) int { return (len(s)*2 + 6) / 7 }
 var secrets = []*regexp.Regexp{
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`),
 	regexp.MustCompile(`\b(?:sk|pk|rk)[-_](?:live|test|proj|ant)?[-_]?[A-Za-z0-9_\-]{16,}`),
-	regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,})`),
+	regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|SG\.[\w\-]{16,}\.[\w\-]{16,}|xapp-[\w\-]{10,}|ya29\.[\w\-]{20,}|dop_v1_[a-f0-9]{64}|AIza[0-9A-Za-z_\-]{30,})`),
+	regexp.MustCompile(`https://hooks\.slack\.com/(?:services|workflows)/[\w/]{20,}`),
+	regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/\-]{16,}=*`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]*`),
 }
 var urlCred = regexp.MustCompile(`(://[^/\s:@]+:)[^@\s/]+@`)
 var assigned = regexp.MustCompile(`(?i)([\w\-]*(?:password|passwd|pwd|secret|token|api[_\-]?key|parola|şifre|sifre)["'` + "`" + `*]*\s*(?:=>|[:=])\s*["'` + "`" + `*]*\s*)([^\s"'` + "`" + `,;*|]{6,})`)
 
+// quoted finds keys and pass phrases that are given as a string.
+var quoted = regexp.MustCompile(`(?i)([\w\-]*(?:secret|private|access|encryption|signing|auth|app)[_\-]?(?:access[_\-]?)?key["']?\]?\s*(?:=>|:=|[:=])\s*["'` + "`" + `]|[\w\-]*(?:_pass|dbpass|passphrase)["']?\]?\s*(?:=>|:=|[:=])\s*["'` + "`" + `])([^\s"'` + "`" + `]{8,})`)
+
+// Visible removes characters that a reader cannot see, such as Unicode tags and
+// direction marks. They can carry instructions that nobody notices. The selector
+// U+FE0F stays, as it is a part of many emoji.
+func Visible(s string) string {
+	plain := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x7f || s[i] < ' ' && s[i] != '\n' && s[i] != '\t' {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case unicode.IsControl(r), r == 0x00ad, r == 0x061c, r == 0x180e, r == 0xfeff, r == 0x200b, r == 0x200e, r == 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2060 && r <= 0x206f, r >= 0xfe00 && r <= 0xfe0e, r >= 0xe0000 && r <= 0xe01ef:
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // Mask hides values that look like credentials. Every text that leaves the
 // program passes through it.
 func Mask(s string) string {
+	s = Visible(s)
 	for _, r := range secrets {
 		s = r.ReplaceAllString(s, "[masked]")
 	}
 	s = urlCred.ReplaceAllString(s, "${1}[masked]@")
+	s = quoted.ReplaceAllString(s, "${1}[masked]")
 	return assigned.ReplaceAllString(s, "${1}[masked]")
 }
 
 // An expression such as $request->input(, config( or a type name, not a value.
-var expression = regexp.MustCompile(`^(?:[$!([{&]|new$|[A-Za-z_]\w*(?:\(|\.[A-Za-z_]|->|::|\[|\?|<)|[A-Za-z_]+[)\]}>]*$)`)
+var expression = regexp.MustCompile(`^(?:[$!([{&:]|new$|[A-Za-z_]\w*(?:\(|\.[A-Za-z_]|->|::|\[|\?|<)|[A-Za-z_]+[)\]}>]*$)`)
 
 // Words that stand next to "password" in validation rules and casts.
 var rule = regexp.MustCompile(`^(?:required|nullable|sometimes|string|hashed|encrypted|confirmed|password|current[-_]password|new[-_]password)$`)
 
-// A literal given after the name of a secret, as in env('API_KEY', 'value').
-var argument = regexp.MustCompile(`(?i)(["'][\w\-.]*(?:password|passwd|pwd|secret|token|api[_\-]?key)[\w\-]*["']\s*,\s*["'])([^"'\s]{6,})(["'])`)
+// A string given to a name that holds a secret, in any language:
+// password := "x", apiKey: string = "x", SECRET_KEY = "x", define('AUTH_KEY', 'x'),
+// secret = env.SECRET || "x", key := []byte("x").
+var (
+	literal  = regexp.MustCompile(secretName + valueText)
+	fallback = regexp.MustCompile(secretName + `[^;\n]{0,80}?(?:\|\||\?\?|\bor\b|\[\]byte\()` + valueText)
+)
 
-// MaskCode is Mask for PHP and JavaScript lines. Mask would also hide harmless
-// expressions there, such as $token = $request->input('token').
+const (
+	secretName = `(?i)([\w\-.]*(?:password|passwd|pwd|_pass|(?-i:[a-z]Pass)|passphrase|parola|secret|token|credential|(?:api|access|auth|private|signing|encryption)[_\-]?key)([\w\-]*)["'` + "`" + `\])]*\s*:?[\w.&*\[\]<>?| ]{0,30}?\s*(:=|=>|=|:|,|\()\s*`
+	valueText  = `\s*(?:[brfu@]{1,2})?["'` + "`" + `])([^"'` + "`" + `\s$<>{}]{6,})(["'` + "`" + `])`
+)
+
+// Names, words and paths, which say nothing on their own.
+var plain = regexp.MustCompile(`^(?::?[A-Za-z]+(?:[_\-. :|][A-Za-z]+)*|[\w.\-\[\]=]*[/\\\[\]=][^+]*)$`)
+var header = regexp.MustCompile(`(?i)(\b(?:bearer|basic)\s+|\s-u\s*[\w.\-]+:)([\w+/.\-=]{8,})`)
+
+// maskLiterals hides string values that are given to such a name.
+func maskLiterals(s string) string {
+	for _, r := range [...]*regexp.Regexp{literal, fallback} { // in this order, or the fallback would be hidden in place of the value
+		s = r.ReplaceAllStringFunc(s, func(m string) string {
+			g := r.FindStringSubmatch(m)
+			assigned := g[2] == "" && g[3] != "," && g[3] != "("
+			if v, _, _ := strings.Cut(g[4], "|"); rule.MatchString(v) || !assigned && plain.MatchString(g[4]) {
+				return m
+			}
+			return g[1] + "[masked]" + g[5]
+		})
+	}
+	return header.ReplaceAllStringFunc(s, func(m string) string {
+		if g := header.FindStringSubmatch(m); strings.ContainsAny(g[2], "0123456789") {
+			return g[1] + "[masked]"
+		}
+		return m
+	})
+}
+
+// MaskCode is Mask for lines of a programming language. Mask would also hide
+// harmless expressions there, such as $token = $request->input('token').
 func MaskCode(s string) string {
+	s = Visible(s)
 	for _, r := range secrets {
 		s = r.ReplaceAllString(s, "[masked]")
 	}
 	s = urlCred.ReplaceAllString(s, "${1}[masked]@")
-	s = argument.ReplaceAllStringFunc(s, func(m string) string {
-		g := argument.FindStringSubmatch(m)
-		if rule.MatchString(g[2]) {
-			return m
-		}
-		return g[1] + "[masked]" + g[3]
-	})
+	s = maskLiterals(quoted.ReplaceAllString(s, "${1}[masked]"))
 	return assigned.ReplaceAllStringFunc(s, func(m string) string {
 		g := assigned.FindStringSubmatch(m)
 		quoted := strings.ContainsAny(strings.TrimSpace(g[1])[len(strings.TrimSpace(g[1]))-1:], "\"'`")

@@ -2,7 +2,9 @@ package mcpserver
 
 import (
 	"context"
-	"os/exec"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -37,10 +39,22 @@ func call(t *testing.T, c *mcp.ClientSession, tool string, args map[string]any) 
 
 func TestArguments(t *testing.T) {
 	c := connect(t, ".") // this repository
-	for _, k := range []any{[]string{"flex", "list"}, "flex, list", `["flex","list"]`} {
+	for _, k := range []any{[]string{"flex", "list"}, "flex, list", `["flex","list"]`, []any{"flex", "list", 30}} {
 		s, bad := call(t, c, "find_context", map[string]any{"keywords": k, "budget": "500", "extra": 1})
 		if bad || !strings.Contains(s, "internal/mcpserver/server.go") {
 			t.Errorf("keywords %v: %v %s", k, bad, s)
+		}
+	}
+	for _, k := range []string{"[]byte, flex list, server", "[404] flex list; server", `["flex"] list, flex list server`} { // terms that begin with a bracket
+		var l flexList
+		b, _ := json.Marshal(k)
+		if err := l.UnmarshalJSON(b); err != nil || len(l) != strings.Count(k, ",")+strings.Count(k, ";")+1 {
+			t.Errorf("%q became %q, %v", k, l, err)
+		}
+	}
+	for _, k := range []any{[]any{1000000}, []any{"1000000"}, "[1000000]"} { // must not become 1e+06
+		if s, _ := call(t, c, "find_context", map[string]any{"keywords": k, "budget": 1000}); !strings.Contains(s, "server_test.go") {
+			t.Errorf("keywords %v: %s", k, s)
 		}
 	}
 	if s, bad := call(t, c, "related", map[string]any{"file": "nope.go"}); !bad || !strings.Contains(s, "not in the index") {
@@ -62,12 +76,36 @@ func TestParallelCalls(t *testing.T) {
 	wg.Wait()
 }
 
-func TestPlainFolder(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip()
-	}
-	s, bad := call(t, connect(t, t.TempDir()), "find_context", map[string]any{"keywords": "x"})
-	if !bad || !strings.Contains(s, "use grep") {
+// The home folder is no project. The server must start and say so.
+func TestHomeFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	s, bad := call(t, connect(t, home), "find_context", map[string]any{"keywords": "x"})
+	if !bad || !strings.Contains(s, "not a project folder") || !strings.Contains(s, "use grep") {
 		t.Errorf("%v %s", bad, s)
+	}
+}
+
+func TestProjectVariable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "lighthouse.go"), []byte("package a\n\nfunc Lighthouse() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_PROJECT_DIR", dir)
+	if s, bad := call(t, connect(t, "."), "find_context", map[string]any{"keywords": "lighthouse"}); bad || !strings.Contains(s, "lighthouse.go") {
+		t.Errorf("%v %s", bad, s)
+	}
+}
+
+// Every request of the agent carries the tool list, so its size is a cost.
+func TestToolListStaysSmall(t *testing.T) {
+	r, err := connect(t, ".").ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(r.Tools)
+	if err != nil || len(r.Tools) != 3 || len(b) > 2200 {
+		t.Errorf("%d tools with %d bytes %v", len(r.Tools), len(b), err)
 	}
 }

@@ -1,0 +1,84 @@
+package extract
+
+import "testing"
+
+// Each case was once a wrong name or a range that ended too early or too late.
+func TestRanges(t *testing.T) {
+	type want struct {
+		name     string
+		from, to int
+	}
+	for _, c := range []struct {
+		path, src string
+		want      []want
+		not       []string // names that are no definitions
+	}{
+		{"a.ts", "export function useThing<\n  T,\n>(a: T) {\n  return a\n}\n\n/** Next. */\nexport const map: Record<\n  string,\n  number\n> = {\n  a: 1,\n}\n",
+			[]want{{"useThing", 1, 5}, {"map", 8, 13}}, nil},
+		{"a.ts", "type Pick<T> = undefined extends T\n  ? 1\n  : 2\n\ntype Next = 1\nconst QUERY = `\n  a\n`\n",
+			[]want{{"Pick", 1, 3}, {"Next", 5, 5}, {"QUERY", 6, 8}}, nil},
+		{"a.ts", "export const enum Dir {\n  Up,\n}\n", []want{{"Dir", 1, 3}}, []string{"enum"}},
+		{"order_controller.js", "export default class extends Controller {\n  connect() {\n    setTimeout(() => {\n    }, 1)\n  }\n}\n\ntest('x', () => {\n})\n",
+			[]want{{"order_controller", 1, 6}, {"connect", 2, 5}}, []string{"extends", "setTimeout", "test"}},
+		{"a.rs", "#[macro_export]\nmacro_rules! shop {\n    ($x:expr) => {\n        $x\n    };\n}\n\npub(crate) async unsafe fn load<'a, T: Into<Vec<u8>>>(x: &'a T) {\n}\n\nextern \"C\" fn call() {}\n",
+			[]want{{"shop", 1, 6}, {"load", 8, 9}, {"call", 11, 11}}, nil},
+		{"a.java", "@Deprecated @SuppressWarnings(\"x\")\npublic static final class Shop {\n    @Inject private Shop() {\n    }\n}\n", []want{{"Shop", 1, 5}}, []string{"Deprecated", "SuppressWarnings"}},
+		{"prettier.ts", "export class Repo\n  extends Base<A, B>\n  implements Reader\n{\n  async find(shop: string): Promise<A[]> {\n    return this.query(shop)\n  }\n  async create(\n    shop: string,\n    items: Item[],\n  ): Promise<A> {\n    return this.save(shop, items)\n  }\n}\n\nfunction next()\n{\n  return 1\n}\n",
+			[]want{{"Repo", 1, 14}, {"find", 5, 7}, {"create", 8, 13}, {"next", 16, 19}}, nil},
+		{"a.ex", "defmodule Shop do\n  def delete(conn, _params) do\n    conn\n  rescue\n    e -> e\n  after\n    1\n  end\n\n  def new(conn), do: conn\nend\n", []want{{"delete", 2, 8}, {"new", 10, 10}}, nil},
+		{"a.rb", "class Shop\n  def new\n    1\n  rescue Error => e\n    2\n  ensure\n    3\n  end\n\n  def lock(x)\n    x\n  end\nend\n", []want{{"Shop", 1, 13}, {"new", 2, 8}, {"lock", 10, 12}}, nil},
+		{"new.rs", "impl<F: Fn(&str) -> bool> Filter<F> {\n    pub fn new(f: F) -> Self {\n        Self { f }\n    }\n}\n", []want{{"Filter", 1, 5}, {"new", 2, 4}}, []string{"bool"}},
+		{"a.dart", "class Shop {\n  Shop(this.a);\n  factory Shop.fromJson(Map j) {\n    return Shop(j);\n  }\n  Future<void> delete(String key) async {\n    await box.delete(key);\n    list.forEach((x) {\n      print(x);\n    });\n  }\n}\n",
+			[]want{{"Shop", 1, 12}, {"fromJson", 3, 5}, {"delete", 6, 11}}, []string{"forEach", "print"}},
+		{"print.java", "class Shop {\n    public String print(Shop s) {\n        lock(s);\n        return new Shop() {\n        };\n    }\n\n    void lock(Shop s) {\n    }\n}\n", []want{{"print", 2, 6}, {"lock", 8, 9}}, []string{"new"}},
+		{"b.cs", "class Shop : IShop\n{\n    public (int, string) Find(int id)\n    {\n        using (var x = Open())\n        {\n        }\n        return (1, null);\n    }\n\n    void IShop.Save(Order o)\n    {\n    }\n}\n", []want{{"Shop", 1, 14}, {"Find", 3, 9}, {"Save", 11, 13}}, []string{"public", "using"}},
+		{"shop.h", "class SHOP_EXPORT Shop : public Base {\n public:\n  void run();\n};\n\nstruct [[nodiscard]] Item {\n  int a;\n};\n\nclass __declspec(dllexport) Cart final {\n};\n\nstruct Point point = {1, 2};\n",
+			[]want{{"Shop", 1, 4}, {"Item", 6, 8}, {"Cart", 10, 11}}, []string{"SHOP_EXPORT", "__declspec", "point"}},
+		{"shop_test.cc", "TEST(Coding, Fixed32) {\n  a();\n}\n\nTEST(Coding, Fixed64) {\n  b();\n}\n", []want{{"Fixed32", 1, 3}, {"Fixed64", 5, 7}}, []string{"TEST"}},
+		{"branch.c", "int run(struct shop *s)\n{\n#ifdef SINGLE\n\tstep(s);\n#else\n\twhile (next(s)) {\n#endif\n\twork(s);\n#ifndef SINGLE\n\t}\n#endif\n\treturn 1;\n}\n\nint next(void)\n{\n\treturn 1;\n}\n", []want{{"run", 1, 13}, {"next", 15, 18}}, nil},
+		{"meter.c", "int run(int x)\n{\n#ifdef TRACE\n#define STEP(n) do { \\\n\tputs(\"step\"); \\\n} while (0)\n#else\n#define STEP(n) do { \\\n\ttotal += n; \\\n} while (0)\n#endif\n\treturn 1;\n}\n\nint next(void)\n{\n\treturn 1;\n}\n", []want{{"run", 1, 13}, {"next", 15, 18}}, nil},
+		{"strict.c", "int run(int a, int b)\n{\n#ifdef STRICT\n\tif (a) {\n\t\tif (b) {\n#else\n\tif (a || b) {\n#endif\n\t\twork(a, b);\n#ifdef STRICT\n\t\t}\n#endif\n\t}\n\treturn 1;\n}\n\nint next(void)\n{\n\treturn 1;\n}\n", []want{{"run", 1, 15}, {"next", 17, 20}}, nil},
+		{"attr.c", "static void __attribute__((noreturn))\ndie(const char *fmt)\n{\n\texit(1);\n}\n\nstruct __attribute__((packed)) header {\n\tint size;\n};\n\n#if defined(__GNUC__) \\\n    && defined(__x86_64__)\n#define HAVE_CPUID 1\n#endif\n\nint cpu_count(void)\n{\n\treturn 1;\n}\n",
+			[]want{{"die", 2, 5}, {"header", 7, 9}, {"HAVE_CPUID", 13, 13}, {"cpu_count", 16, 19}}, []string{"__attribute__", "defined"}},
+		{"url.cc", "class URL final {\n  int port() const {\n    return port_;\n  }\n};\n\nstruct JSON final : public Value {\n  int size;\n};\n", []want{{"URL", 1, 5}, {"port", 2, 4}, {"JSON", 7, 9}}, []string{"final"}},
+		{"raw.rs", "impl Flag for Glob {\n    fn doc(&self) -> &str {\n        r#\"\nBI \"g\" 'ab{c,d\nfn no() {\n\"#\n    }\n    fn path(&self) -> &str { r\"C:\\\" }\n    fn next(&self) {\n        a()\n    }\n}\n", []want{{"Glob", 1, 12}, {"doc", 2, 7}, {"path", 8, 8}, {"next", 9, 11}}, []string{"no"}},
+		{"raw.cc", "const char* kText = R\"js(\nint no() {\n  \"a\n)js\";\n\nint next() {\n  return 1;\n}\n", []want{{"next", 6, 8}}, []string{"no"}},
+		{"Raw.cs", "class Shop\n{\n    string Sql() {\n        return @\"SELECT \"\"a{\"\"\n            FROM b { \";\n    }\n\n    void Next() {\n        A();\n    }\n}\n", []want{{"Shop", 1, 11}, {"Sql", 3, 6}, {"Next", 8, 10}}, nil},
+		{"over.swift", "class A {\n    func add(_ a: Int) {\n        b()\n    }\n\n    func add(_ a: String) {\n        b()\n    }\n}\n", []want{{"add", 2, 8}}, nil},
+		{"a.py", "class NotFound(Exception):\n    \"\"\"Raised when\n\n    nothing is there.\n    \"\"\"\n\nQUERY = \"\"\"\nselect 1\n\"\"\"\n\ndef a():\n    pass\n",
+			[]want{{"NotFound", 1, 5}, {"QUERY", 7, 9}, {"a", 11, 12}}, nil},
+		{"a.kt", "fun <T : Comparable<T>> Flow<T>.asResult(): Flow<T> =\n    this\n\nfun interface Loader {\n    fun load()\n}\n\noperator fun invoke() = combine(\n    a,\n) { x, y ->\n    x\n}\n\nval sizes = listOf(\n    // small\n    1,\n)\n",
+			[]want{{"asResult", 1, 2}, {"Loader", 4, 6}, {"invoke", 8, 12}, {"sizes", 14, 17}}, []string{"Flow", "interface"}},
+		{"a.swift", "class A {\n    override class func setUp() {\n    }\n    class var shared: A { A() }\n}\n", []want{{"A", 1, 5}, {"setUp", 2, 3}}, []string{"func", "var"}},
+		{"a.cs", "class A\n{\n    public string Name() =>\n        name;\n}\n", []want{{"A", 1, 5}, {"Name", 3, 4}}, nil},
+		{"a.cc", "Shop::Shop(int n) : open_(true), count_{n} {\n  run();\n}\n\nint next() {\n  return 1;\n}\n", []want{{"Shop", 1, 3}, {"next", 5, 7}}, nil},
+		{"a.c", "int a(int x)\n{\n#ifdef FAST\n  if (x) {\n#else\n  if (!x) {\n#endif\n  }\n  return x;\n}\n\nint b(void) {\n  return 1;\n}\n\ndouble\nc\n (int x)\n{\n  return x;\n}\n",
+			[]want{{"a", 1, 10}, {"b", 12, 14}, {"c", 17, 21}}, nil},
+		{"a.dart", "void check<B extends Base<S>, S>(\n  S Function()? seed,\n) {\n  run();\n}\n", []want{{"check", 1, 5}}, []string{"Function"}},
+	} {
+		f := Parse(c.path, c.src)
+		for _, w := range c.want {
+			sym(t, f, w.name, w.from, w.to)
+		}
+		for _, y := range f.Syms {
+			for _, n := range c.not {
+				if y.Name == n {
+					t.Errorf("%s: %q is listed as a definition", c.path, n)
+				}
+			}
+		}
+	}
+}
+
+func TestTestPaths(t *testing.T) {
+	for _, p := range []string{"tests/a.php", "Tests/Unit/A.php", "src/Shop.Tests/A.cs", "src/a.spec.ts", "a_test.go", "test_a.py", "app/models/user_spec.rb", "OrderTests.swift", "spec/a.rb", "app/src/testDemo/kotlin/A.kt", "app/src/androidTest/java/A.java"} {
+		if !IsTest(p) {
+			t.Errorf("%s is a test", p)
+		}
+	}
+	for _, p := range []string{"lib/shop/api_spec.ex", "app/Latest.php", "src/contest.ts", "src/abTest/variant.ts", "docs/testing.md", "src/Attestation.java"} {
+		if IsTest(p) {
+			t.Errorf("%s is no test", p)
+		}
+	}
+}

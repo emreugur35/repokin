@@ -4,11 +4,10 @@ package index
 import (
 	"fmt"
 	"math"
-	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,8 +21,10 @@ import (
 const (
 	maxCommits     = 1000 // history that is read for co-change
 	maxCommitFiles = 50   // larger commits are bulk edits
-	// MaxFiles is the size this version is built for.
-	MaxFiles = 5000
+	// MaxFiles and MaxDocs are the size this version is built for. Documents have
+	// their own limit, so that a large archive of notes cannot push out the code.
+	MaxFiles = 6000
+	MaxDocs  = 1500
 )
 
 type cached struct {
@@ -31,33 +32,85 @@ type cached struct {
 	doc *x.File
 }
 
+// texts holds files that were quoted lately.
+type texts struct {
+	mu   sync.Mutex
+	file map[string]source
+	size int
+}
+
+type source struct {
+	scan.File
+	lines []string
+}
+
+// keepText is how many bytes of file text stay in memory between calls.
+const keepText = 32 << 20
+
+// lines returns the text of a file. It is kept as long as the file has the size
+// and time of the last refresh, because one answer reads the same files often.
+func (ix *Index) lines(path string) []string {
+	now, known := ix.files[path]
+	t := &ix.texts
+	t.mu.Lock()
+	have, ok := t.file[path]
+	t.mu.Unlock()
+	if ok && known && have.File == now.File {
+		return have.lines
+	}
+	src, err := ix.tree.Read(path)
+	if err != nil || src == "" {
+		return nil
+	}
+	l := strings.Split(src, "\n")
+	if known {
+		t.mu.Lock()
+		if t.file == nil || t.size > keepText {
+			t.file, t.size = map[string]source{}, 0
+		}
+		t.file[path] = source{now.File, l}
+		t.size += len(src)
+		t.mu.Unlock()
+	}
+	return l
+}
+
 // Index is safe for concurrent use; every call sees the current work tree.
 type Index struct {
 	Root string
 
+	tree    *scan.Tree
+	list    scan.Listing
 	mu      sync.Mutex
 	files   map[string]cached
 	head    string
-	commits [][]string
-	aliases string
+	commits []scan.Commit
+	project []scan.File // files that define import names
+	roots   []string    // folders that "@/" can stand for
+	env     graph.Env
 	built   bool
+	texts   texts
 
-	G         *graph.Graph
-	name      *bm25 // path and symbol names
-	full      *bm25 // the same plus file content
-	docs      *bm25
-	docFiles  []*x.File
-	Truncated int // files left out because the repository is too large
+	G        *graph.Graph
+	name     *bm25 // path and symbol names
+	full     *bm25 // the same plus file content
+	docs     *bm25
+	docFiles []*x.File
+	// Files left out because the repository is too large.
+	Truncated, TruncatedDocs int
 }
 
-// Open prepares an index for the repository that contains dir.
+// Open prepares an index for the repository or folder that contains dir.
 func Open(dir string) (*Index, error) {
-	root, err := scan.Root(dir)
+	t, err := scan.Open(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &Index{Root: root, files: map[string]cached{}}, nil
+	return &Index{Root: t.Root, tree: t, files: map[string]cached{}}, nil
 }
+
+// Documents is the number of indexed documents.
+func (ix *Index) Documents() int { return len(ix.docFiles) }
 
 // Refresh brings the index in line with the work tree. Only files whose size or
 // modification time changed are read again. It reports how many were.
@@ -68,25 +121,36 @@ func (ix *Index) Refresh() (int, error) {
 }
 
 func (ix *Index) refresh() (int, error) {
-	var list []scan.File
-	var err error
 	var head string
 	var wg sync.WaitGroup
+	// The history is read next to the file list. Its repositories are known
+	// before the list, except on the first call for a folder that is none itself.
+	guess := ix.list.Repos
+	if !ix.built && ix.tree.IsRepo() {
+		guess = []string{""}
+	}
+	commits := ix.commits
+	history := func(repos []string) {
+		defer wg.Done()
+		if head = ix.tree.Head(repos); head != ix.head || !ix.built {
+			commits = ix.tree.History(repos, maxCommits, maxCommitFiles)
+		}
+	}
 	wg.Add(1)
-	go func() { defer wg.Done(); head = scan.Head(ix.Root) }()
-	list, err = scan.List(ix.Root)
-	wg.Wait()
+	go history(guess)
+	l, err := ix.tree.List()
 	if err != nil {
+		wg.Wait()
 		return 0, err
 	}
-	ix.Truncated = 0
-	if len(list) > MaxFiles {
-		ix.Truncated = len(list) - MaxFiles
-		sort.SliceStable(list, func(i, j int) bool {
-			return strings.Count(list[i].Path, "/") < strings.Count(list[j].Path, "/")
-		})
-		list = list[:MaxFiles]
+	if !slices.Equal(l.Repos, guess) {
+		wg.Wait()
+		wg.Add(1)
+		go history(l.Repos)
 	}
+	ix.list = l
+	list := ix.limit(l.Files)
+	project := l.Project
 	next := make(map[string]cached, len(list))
 	var todo []scan.File
 	for _, f := range list {
@@ -97,105 +161,78 @@ func (ix *Index) refresh() (int, error) {
 		}
 	}
 	parsed := make([]*x.File, len(todo))
+	const batch = 16 // neighbours share a folder
 	jobs := make(chan int)
 	for range min(runtime.NumCPU(), max(1, len(todo))) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := range jobs {
-				parsed[i] = parse(ix.Root, todo[i].Path)
+			r := ix.tree.Reader()
+			defer r.Close()
+			for at := range jobs {
+				for i := at; i < min(at+batch, len(todo)); i++ {
+					parsed[i] = parse(r, todo[i])
+				}
 			}
 		}()
 	}
-	if head != ix.head || !ix.built {
-		wg.Add(1)
-		go func() { defer wg.Done(); ix.commits = history(ix.Root) }()
-	}
-	for i := range todo {
+	for i := 0; i < len(todo); i += batch {
 		jobs <- i
 	}
 	close(jobs)
 	wg.Wait()
 	for i, f := range todo {
-		if parsed[i] != nil {
-			next[f.Path] = cached{f, parsed[i]}
-		}
+		next[f.Path] = cached{f, parsed[i]} // also when it has no text, or it would be read again every time
 	}
-	al := aliases(ix.Root)
-	alKey := fmt.Sprint(al)
-	if ix.built && len(todo) == 0 && len(next) == len(ix.files) && head == ix.head && alKey == ix.aliases {
+	roots := defaultRoots(list)
+	same := slices.Equal(project, ix.project) && slices.Equal(roots, ix.roots)
+	if ix.built && len(todo) == 0 && len(next) == len(ix.files) && head == ix.head && same {
 		return 0, nil
 	}
-	ix.files, ix.head, ix.aliases = next, head, alKey
-	ix.build(al)
+	if !same || !ix.built {
+		ix.project, ix.roots, ix.env = project, roots, environment(ix.tree, project, roots)
+	}
+	ix.files, ix.head, ix.commits = next, head, commits
+	ix.build()
 	ix.built = true
 	return len(todo), nil
 }
 
-// parse reads one file. A file that breaks an extractor is left out instead of
-// stopping the server.
-func parse(root, p string) (f *x.File) {
-	defer func() {
-		if recover() != nil {
-			f = nil
-		}
-	}()
-	src, err := scan.Read(root, p)
-	if err != nil || src == "" {
+// parse reads one file. It returns nil when there is no text in it. An empty
+// Python file still counts, because it can mark a package.
+func parse(r *scan.Reader, f scan.File) *x.File {
+	src, err := r.Read(f.Path)
+	if err != nil || src == "" && f.Size > 0 {
 		return nil
 	}
-	return x.Parse(p, src)
+	return x.Parse(f.Path, src)
 }
 
-func history(root string) [][]string {
-	out, err := scan.Git(root, "log", "--no-merges", "--no-renames", "--name-only", "--format=%x01", "-n", fmt.Sprint(maxCommits))
-	if err != nil {
-		return nil // a repository without commits
-	}
-	var cs [][]string
-	for _, c := range strings.Split(string(out), "\x01") {
-		if f := strings.Fields(c); len(f) >= 2 && len(f) <= maxCommitFiles {
-			cs = append(cs, f)
+// limit keeps the files closest to the top when a repository is too large.
+func (ix *Index) limit(all []scan.File) []scan.File {
+	var code, docs []scan.File
+	for _, f := range all {
+		if x.Lang(f.Path) == "doc" {
+			docs = append(docs, f)
+		} else {
+			code = append(code, f)
 		}
 	}
-	return cs
-}
-
-var tsPath = regexp.MustCompile(`"([^"*\n]*)\*"\s*:\s*\[\s*"([^"*\n]*)\*"`)
-var tsBase = regexp.MustCompile(`"baseUrl"\s*:\s*"([^"]*)"`)
-
-// aliases reads the import prefixes from tsconfig.json or jsconfig.json and
-// falls back to the usual "@/" folders.
-func aliases(root string) []graph.Alias {
-	var out []graph.Alias
-	for _, n := range [...]string{"tsconfig.json", "tsconfig.app.json", "jsconfig.json"} {
-		b, err := os.ReadFile(filepath.Join(root, n))
-		if err != nil {
-			continue
+	cut := func(l []scan.File, n int) ([]scan.File, int) {
+		if len(l) <= n {
+			return l, 0
 		}
-		base := ""
-		if m := tsBase.FindStringSubmatch(string(b)); m != nil {
-			base = m[1]
-		}
-		for _, m := range tsPath.FindAllStringSubmatch(string(b), -1) {
-			if m[1] != "" {
-				out = append(out, graph.Alias{Prefix: m[1], Dir: path.Join(base, m[2])})
-			}
-		}
+		sort.SliceStable(l, func(i, j int) bool { return strings.Count(l[i].Path, "/") < strings.Count(l[j].Path, "/") })
+		return l[:n], len(l) - n
 	}
-	if len(out) == 0 {
-		for _, d := range [...]string{"resources/js", "src"} {
-			if st, err := os.Stat(filepath.Join(root, d)); err == nil && st.IsDir() {
-				out = append(out, graph.Alias{Prefix: "@/", Dir: d})
-			}
-		}
-	}
-	return out
+	code, ix.Truncated = cut(code, MaxFiles)
+	docs, ix.TruncatedDocs = cut(docs, MaxDocs)
+	return append(code, docs...)
 }
 
 var dullDir = map[string]bool{"app": true, "resource": true, "js": true, "http": true, "src": true, "internal": true, "lib": true}
 
-func (ix *Index) build(al []graph.Alias) {
+func (ix *Index) build() {
 	paths := make([]string, 0, len(ix.files))
 	for p := range ix.files {
 		paths = append(paths, p)
@@ -204,13 +241,22 @@ func (ix *Index) build(al []graph.Alias) {
 	var code []*x.File
 	ix.docFiles = nil
 	for _, p := range paths {
-		if d := ix.files[p].doc; d.Lang == "doc" {
+		if d := ix.files[p].doc; d == nil {
+			continue
+		} else if d.Lang == "doc" {
 			ix.docFiles = append(ix.docFiles, d)
 		} else {
 			code = append(code, d)
 		}
 	}
-	ix.G = graph.Build(code, al, ix.commits)
+	changes := make([][]string, len(ix.commits))
+	for i, c := range ix.commits {
+		changes[i] = c.Files
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Add(1)
+	go func() { defer wg.Done(); ix.G = graph.Build(code, ix.env, changes) }()
 	ix.name, ix.full, ix.docs = newBM25(len(code)), newBM25(len(code)), newBM25(len(ix.docFiles))
 	for i, f := range code {
 		v := map[string]float64{}
@@ -234,7 +280,7 @@ func (ix *Index) build(al []graph.Alias) {
 		words(v, baseName(f.Path), 4)
 		words(v, f.Role, 4)
 		for _, h := range f.Headings {
-			words(v, h, 1)
+			words(v, h.Text, 1)
 		}
 		for w, n := range f.Words {
 			v[w] += 1 + math.Log(float64(n))
@@ -260,6 +306,16 @@ func words(v map[string]float64, s string, w float64) {
 
 // ---------- ranking ----------
 
+// Weights of the ranking. They were chosen on 16 repositories in nine languages:
+// a commit title had to find the files of its commit.
+const (
+	k1       = 1.2
+	bLength  = .6 // how much a long file counts less
+	nameOnly = .4 // share of the index that holds only names; the rest has content too
+	coverage = .2 // how much a file loses for the search terms it does not have
+	onward   = .5 // what a file passes on to the files it is linked with
+)
+
 type posting struct {
 	doc int
 	tf  float64
@@ -276,7 +332,7 @@ func newBM25(n int) *bm25 { return &bm25{post: map[string][]posting{}, size: mak
 func (b *bm25) add(i int, v map[string]float64) {
 	for w, tf := range v {
 		b.post[w] = append(b.post[w], posting{i, tf})
-		b.size[i] += tf
+		b.size[i] += math.Round(tf*1024) / 1024 // exact, so the order of the map does not matter
 	}
 }
 
@@ -292,6 +348,12 @@ func (b *bm25) idf(w string) float64 {
 	return math.Log(1 + (n-df+.5)/(df+.5))
 }
 
+func (b *bm25) has(w string, doc int) bool {
+	l := b.post[w]
+	k := sort.Search(len(l), func(i int) bool { return l[i].doc >= doc })
+	return k < len(l) && l[k].doc == doc
+}
+
 // score returns the BM25 scores for the words, scaled so that the best is 1.
 func (b *bm25) score(q []string) map[int]float64 {
 	s := map[int]float64{}
@@ -299,7 +361,7 @@ func (b *bm25) score(q []string) map[int]float64 {
 	for _, w := range q {
 		idf := b.idf(w)
 		for _, p := range b.post[w] {
-			s[p.doc] += idf * p.tf * 2.2 / (p.tf + 1.2*(.25+.75*b.size[p.doc]/b.avg))
+			s[p.doc] += idf * p.tf * (k1 + 1) / (p.tf + k1*(1-bLength+bLength*b.size[p.doc]/b.avg))
 			top = max(top, s[p.doc])
 		}
 	}
@@ -319,7 +381,7 @@ type Hit struct {
 func ranked(s map[int]float64) []Hit {
 	out := make([]Hit, 0, len(s))
 	for i, v := range s {
-		out = append(out, Hit{I: i, Score: v})
+		out = append(out, Hit{I: i, Score: math.Round(v*1e9) / 1e9}) // sums in another order differ in the last digits
 	}
 	sort.Slice(out, func(a, b int) bool {
 		if out[a].Score != out[b].Score {
@@ -335,10 +397,27 @@ func ranked(s map[int]float64) []Hit {
 func (ix *Index) Search(phrases []string) []Hit {
 	q := text.Query(phrases)
 	s := map[int]float64{}
-	for _, b := range [...]*bm25{ix.name, ix.full} {
-		for i, v := range b.score(q) {
-			s[i] += v / 2
+	for k, b := range [...]*bm25{ix.name, ix.full} {
+		w := nameOnly
+		if k == 1 {
+			w = 1 - w
 		}
+		for i, v := range b.score(q) {
+			s[i] += v * w
+		}
+	}
+	all := 0.
+	for _, w := range q {
+		all += ix.full.idf(w)
+	}
+	for i := range s {
+		has := 0.
+		for _, w := range q {
+			if ix.full.has(w, i) {
+				has += ix.full.idf(w)
+			}
+		}
+		s[i] *= math.Pow(has/all, coverage)
 	}
 	for _, p := range phrases { // an exact symbol name is the strongest hint there is
 		p = strings.Trim(strings.TrimSpace(p), "()$`")
@@ -376,15 +455,18 @@ func (ix *Index) Search(phrases []string) []Hit {
 			}
 		}
 		for _, l := range ix.G.Links[h.I] {
-			if l.Rel == graph.Twin {
+			if l.Rel == graph.Twin || l.Rel == graph.Mirror {
 				out[l.To] += .4 * h.Score / top
 				if why[l.To] == "" {
 					why[l.To] = "same constant " + l.Note + " as in " + baseName(ix.G.Files[h.I].Path)
+					if l.Rel == graph.Mirror {
+						why[l.To] = "same values in " + l.Note
+					}
 				}
 			}
 		}
 		for b, w := range near {
-			out[b] += .5 * h.Score / top * w / lg(ix.G.Degree(b)) / lg(ix.G.Degree(h.I))
+			out[b] += onward * h.Score / top * w / lg(ix.G.Degree(b)) / lg(ix.G.Degree(h.I))
 			if s[b] == 0 && why[b] == "" {
 				why[b] = "linked to " + baseName(ix.G.Files[h.I].Path)
 			}
@@ -411,12 +493,17 @@ func (ix *Index) Lookup(p string) (*x.File, error) {
 	if i := strings.LastIndexByte(p, ':'); i > 0 {
 		p = p[:i]
 	}
-	if c, ok := ix.files[p]; ok {
+	if filepath.IsAbs(filepath.FromSlash(p)) { // the project may have been opened through a link
+		if r, err := filepath.EvalSymlinks(filepath.FromSlash(p)); err == nil {
+			p = strings.TrimPrefix(filepath.ToSlash(r), filepath.ToSlash(ix.Root)+"/")
+		}
+	}
+	if c, ok := ix.files[p]; ok && c.doc != nil {
 		return c.doc, nil
 	}
 	var m []string
-	for k := range ix.files {
-		if p != "" && (strings.HasSuffix(k, "/"+p) || baseName(k) == p) {
+	for k, c := range ix.files {
+		if c.doc != nil && p != "" && (strings.HasSuffix(k, "/"+p) || baseName(k) == p) {
 			m = append(m, k)
 		}
 	}

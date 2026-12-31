@@ -14,6 +14,7 @@ import (
 type Symbol struct {
 	Name       string
 	Kind       string // class, func, const, type
+	In         string // class or receiver around it, when known
 	Start, End int
 }
 
@@ -34,6 +35,12 @@ const (
 	Config                   // config file name
 	Table                    // table named by a migration
 	Include                  // require/include of a file
+	GoName                   // "import/path#Name", or "#Name" for the same package
+	GoMember                 // field or method name behind a dot
+	PyModule                 // "pkg.module#name", with leading dots when relative
+	RustPath                 // "crate::a::B", or "mod::a" for a declaration
+	Namespace                // namespace or package that is imported as a whole
+	Type                     // type name that needs no import
 	DocPath                  // path written in a document
 )
 
@@ -44,9 +51,16 @@ type Ref struct {
 	Verb string // HTTP verb for URL references
 }
 
-// Route is one entry of a Laravel route file.
+// Route is one URL of the application and what answers it.
 type Route struct {
 	Verb, URI, Name, Class, Page, View string
+	Self                               bool // the file itself answers it
+}
+
+// Heading is one heading of a document.
+type Heading struct {
+	Line int
+	Text string
 }
 
 // File is everything known about one file without looking at the others.
@@ -54,51 +68,76 @@ type File struct {
 	Path      string
 	Lang      string
 	Lines     int
+	Test      bool
 	Role      string // first sentence of the file's own comment, or the document title
 	Syms      []Symbol
 	Refs      []Ref
 	Routes    []Route
 	Namespace string
-	Classes   []string // PHP classes declared here
+	Classes   []string // names that other files of the namespace can use
+	Types     []string // names that other files use without an import, in Swift, Ruby and Elixir
 	Table     string   // explicit $table of a model
 	Words     map[string]int
-	Headings  []string // documents only
+	Headings  []Heading // documents only
+	Lists     []List
+	Nums      map[string][]int32 // lines of whole numbers
+	Broken    bool               // the extractor failed; only the words are known
 }
 
-// Lang names the language family of a path.
+var langs = map[string]string{
+	".php": "php", ".ts": "js", ".tsx": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".mts": "js", ".cts": "js", ".vue": "js", ".svelte": "js", ".astro": "js",
+	".md": "doc", ".mdx": "doc", ".css": "css", ".scss": "css", ".sass": "css", ".less": "css",
+	".go": "go", ".py": "py", ".pyi": "py", ".java": "java", ".groovy": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".cs": "csharp",
+	".rs": "rust", ".rb": "ruby", ".rake": "ruby", ".swift": "swift", ".dart": "dart", ".ex": "elixir", ".exs": "elixir", ".lua": "lua",
+	".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".hh": "c", ".hxx": "c", ".m": "c", ".mm": "c",
+	".sh": "shell", ".bash": "shell", ".zsh": "shell", ".proto": "proto", ".graphql": "graphql", ".gql": "graphql",
+	".twig": "template", ".jinja": "template", ".jinja2": "template", ".j2": "template", ".html": "template", ".erb": "template", ".tmpl": "template", ".gohtml": "template", ".hbs": "template", ".ejs": "template",
+}
+
+// Lang names the language family of a path, or "" when it is not indexed.
 func Lang(p string) string {
 	if strings.HasSuffix(p, ".blade.php") {
 		return "blade"
 	}
-	switch path.Ext(p) {
-	case ".php":
-		return "php"
-	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte":
-		return "js"
-	case ".md":
-		return "doc"
-	case ".css", ".scss":
-		return "css"
-	}
-	return "other"
+	return langs[strings.ToLower(path.Ext(p))]
 }
 
 // IsTest reports whether a path is a test by the usual naming conventions.
 func IsTest(p string) bool { return testPath.MatchString(p) }
 
-var testPath = regexp.MustCompile(`(?:^|/)(?:tests?|__tests__|spec|e2e)/|\.(?:test|spec)\.\w+$|_test\.\w+$|(?:^|/)test_\w+\.py$|Test\.(?:php|java|kt)$`)
+var testPath = regexp.MustCompile(`(?:^|/)(?:[Tt]ests?|__tests__|spec|e2e|[\w.]*\.Tests?)/|\.(?:test|spec)\.\w+$|(?:^|/)src/(?:test[A-Z]\w*|\w+Test)/(?:java|kotlin|groovy|scala|resources)/|_test\.\w+$|_spec\.(?:rb|lua|[cm]?[jt]sx?)$|(?:^|/)test_\w+\.py$|Tests?\.(?:php|java|kt|scala|cs|swift)$`)
 
-// Parse reads one file. It never fails: broken code gives fewer symbols.
-func Parse(p, src string) *File {
-	f := &File{Path: p, Lang: Lang(p), Lines: strings.Count(src, "\n") + 1, Words: map[string]int{}}
+// Parse reads one file. It never fails: broken code gives fewer symbols, and a
+// mistake in an extractor costs one file and not the whole program.
+func Parse(p, src string) (f *File) {
+	defer func() {
+		if recover() != nil {
+			f = plain(p, src)
+			f.Broken = true
+		}
+	}()
+	return parse(p, src)
+}
+
+// MaxWord is the length of the longest word that is kept.
+const MaxWord = 40
+
+// plain knows a file by its words only.
+func plain(p, src string) *File {
+	f := &File{Path: p, Lang: Lang(p), Test: IsTest(p), Lines: strings.Count(src, "\n") + 1, Words: map[string]int{}}
 	if strings.HasSuffix(src, "\n") {
 		f.Lines--
 	}
 	text.EachWord(src, func(w string) {
-		if len(w) <= 40 {
+		if len(w) <= MaxWord {
 			f.Words[w]++
 		}
 	})
+	return f
+}
+
+func parse(p, src string) *File {
+	f := plain(p, src)
 	switch f.Lang {
 	case "php":
 		parsePHP(f, src)
@@ -108,7 +147,12 @@ func Parse(p, src string) *File {
 		parseJS(f, src)
 	case "doc":
 		parseDoc(f, src)
-	case "other":
+	case "go":
+		parseGo(f, src)
+	case "py":
+		parsePython(f, src)
+	case "":
+	default:
 		parseOther(f, src)
 	}
 	seen := map[Ref]bool{}
@@ -121,6 +165,7 @@ func Parse(p, src string) *File {
 	}
 	f.Refs = refs
 	sort.SliceStable(f.Syms, func(i, j int) bool { return f.Syms[i].Start < f.Syms[j].Start })
+	values(f, src)
 	return f
 }
 
@@ -180,27 +225,38 @@ func firstSentence(doc string) string {
 }
 
 var mdPath = regexp.MustCompile(`(?:[\w.\-]|/|\{[\w.,\-/ \n]+\})+\.(?:blade\.php|php|tsx?|jsx?|vue|css|go|py|rb|rs|java|kt|swift|sh|md)\b`)
-var mdHead = regexp.MustCompile(`(?m)^(#{1,4})\s+(.+)$`)
+var mdHead = regexp.MustCompile(`^(#{1,4})\s+(.+)$`)
 
 func parseDoc(f *File, src string) {
-	for _, m := range mdHead.FindAllStringSubmatch(src, 60) {
+	fence := false
+	for i, l := range strings.Split(src, "\n") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fence = !fence
+		}
+		if fence || !strings.HasPrefix(l, "#") {
+			continue // a "#" in a code block is a comment
+		}
+		m := mdHead.FindStringSubmatch(l)
+		if m == nil || len(f.Headings) == 400 {
+			continue
+		}
 		h := strings.Trim(strings.TrimSpace(m[2]), "#` ")
 		if f.Role == "" && len(m[1]) == 1 {
 			f.Role = h
 		}
-		f.Headings = append(f.Headings, h)
+		f.Headings = append(f.Headings, Heading{i + 1, h})
 	}
 	for _, m := range mdPath.FindAllString(src, -1) {
-		for _, x := range expandBraces(strings.Join(strings.Fields(m), "")) {
+		for _, x := range Braces(strings.Join(strings.Fields(m), "")) {
 			f.Refs = append(f.Refs, Ref{Kind: DocPath, Name: x})
 		}
 	}
 }
 
-// expandBraces turns "a/{b,c}.php" into "a/b.php" and "a/c.php".
-func expandBraces(s string) []string {
+// Braces turns "a/{b,c}.php" into "a/b.php" and "a/c.php".
+func Braces(s string) []string {
 	i := strings.IndexByte(s, '{')
-	if i < 0 {
+	if i < 0 || len(s) > 1000 { // a real list of files is short
 		return []string{s}
 	}
 	j := strings.IndexByte(s[i:], '}')
@@ -209,7 +265,7 @@ func expandBraces(s string) []string {
 	}
 	var out []string
 	for _, x := range strings.Split(s[i+1:i+j], ",") {
-		out = append(out, expandBraces(s[:i]+x+s[i+j+1:])...)
+		out = append(out, Braces(s[:i]+x+s[i+j+1:])...)
 		if len(out) > 60 {
 			break
 		}
@@ -217,24 +273,8 @@ func expandBraces(s string) []string {
 	return out
 }
 
-var otherSym = regexp.MustCompile(`(?m)^([ \t]*)(?:(?:export|public|private|protected|internal|static|async|abstract|final|sealed|open|override|virtual|inline|pub(?:\([a-z]+\))?|unsafe|partial|data)\s+)*(func|def|class|struct|interface|enum|trait|impl|fn|fun|type|module|object|protocol|extension|record)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_]\w*)`)
-
-// parseOther finds definitions in languages without a dedicated extractor.
-func parseOther(f *File, src string) {
-	lines := strings.Split(src, "\n")
-	ix := newLineIndex(src)
-	for _, m := range otherSym.FindAllStringSubmatchIndex(src, 2000) {
-		kind, ind := "func", src[m[2]:m[3]]
-		switch src[m[4]:m[5]] {
-		case "class", "struct", "interface", "enum", "trait", "impl", "module", "object", "protocol", "extension", "record":
-			kind = "class"
-		case "type":
-			kind = "type"
-		}
-		a := ix.at(m[6])
-		f.Syms = append(f.Syms, Symbol{src[m[6]:m[7]], kind, a, blockEnd(lines, a, ind)})
-	}
-}
+// Words that go on with a block at the indentation of its first line.
+var clause = wordSet("rescue|ensure|else|after|catch")
 
 // blockEnd finds the last line of the block that starts on line a, by indentation.
 func blockEnd(lines []string, a int, ind string) int {
@@ -246,15 +286,18 @@ func blockEnd(lines []string, a int, ind string) int {
 			continue
 		}
 		w := len(l) - len(strings.TrimLeft(l, " \t"))
-		if w <= len(ind) {
+		if w < len(ind) {
+			return last // the end of a block around this one
+		}
+		if w == len(ind) {
 			if c := t[0]; c == '}' || c == ')' || c == ']' || strings.HasPrefix(t, "end") {
-				if e := t[len(t)-1]; e == '{' || e == '(' || e == '[' || e == ':' {
+				if e := t[len(t)-1]; e == '{' || e == '(' || e == '[' || e == ':' || strings.HasSuffix(t, "->") {
 					last = i + 1
 					continue
 				}
 				return i + 1
 			}
-			if t[0] == '{' {
+			if t[0] == '{' || clause[firstWord(t)] {
 				last = i + 1
 				continue
 			}

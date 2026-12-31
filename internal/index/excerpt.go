@@ -2,33 +2,43 @@ package index
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 
 	x "repokin/internal/extract"
-	"repokin/internal/scan"
 	"repokin/internal/text"
 )
 
 // Limits of the excerpts.
 const (
 	maxLines    = 45   // code lines of one part
+	firstLines  = 100  // the same for the best part
 	blockTokens = 650  // a single function must not use up the answer
+	firstTokens = 1400 // the same for the best part: agents open the rest of it anyway
 	wholeTokens = 2200 // a document up to this size is shown in full
+	shortTokens = 1300 // the same behind a list of lines
 	openTokens  = 900  // the opening of a longer document
 	docTokens   = 450  // each further section
 	lineChars   = 300  // longer code lines are generated or data
 	maxParts    = 8
+	minWeight   = .45 // weaker parts are left out even when there is space
 )
 
 // excerpts adds the text of the best matches: the document about the topic first,
 // then the parts of code that fit best, with one place where each is used.
 // It reports whether anything was added.
-func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part, q []string) bool {
+// Parts in shown are left out; behind a list of lines the document is kept short.
+func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part, q []string, shown map[int][]part, listed bool) bool {
 	any := false
 	if doc != nil {
 		if lines := ix.source(doc.Path); lines != nil {
-			any = ix.document(p, doc, lines, q)
+			whole := wholeTokens
+			if listed {
+				whole = shortTokens
+			}
+			any = ix.document(p, doc, lines, q, whole)
 		}
 	}
 	type pick struct {
@@ -48,13 +58,17 @@ func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part
 			break
 		}
 		for n, r := range parts[h.I] {
-			if r.name == "" && r.to-r.from < 3 {
-				continue // one matching line of a view says little
+			if r.name == "" && r.to-r.from < 1 {
+				continue // one line alone says little
 			}
-			picks = append(picks, pick{h.I, r, (.4 + .6*h.Score) * r.v / top * (1 - .25*float64(n))})
+			picks = append(picks, pick{h.I, r, math.Pow(h.Score, 1.5) * math.Pow(r.v/top, .7) * (1 - .1*float64(n))})
+			if last := &picks[len(picks)-1]; r.name == "" {
+				last.w *= .85 // words that stand near each other are a weaker sign than a name
+			} else if r.to-r.from < 3 {
+				last.w *= .5 // a constant alone explains little
+			}
 		}
 	}
-	shown := map[int][]part{}
 	for n := 0; n < maxParts && len(picks) > 0; {
 		best := 0
 		for k := range picks {
@@ -64,41 +78,79 @@ func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part
 		}
 		c := picks[best]
 		picks = append(picks[:best], picks[best+1:]...)
-		if c.w < .25 && n > 1 {
+		if c.w < minWeight && n > 1 {
 			break
 		}
 		f := ix.G.Files[c.i]
 		lines := ix.source(f.Path)
-		if overlaps(shown[c.i], c.part) || lines == nil || c.to > len(lines) || !p.excerpt(f, c.name, lines, c.from, c.to, blockTokens) {
+		limit := blockTokens
+		if n == 0 {
+			limit = firstTokens
+		}
+		if overlaps(shown[c.i], c.part) || lines == nil || c.to > len(lines) || !p.excerpt(f, c.name, lines, c.from, c.to, limit) {
 			continue
 		}
 		any = true
 		n++
 		shown[c.i] = append(shown[c.i], c.part)
-		if len(text.Split(c.name)) < 2 || f.Lang == "php" && c.name[0] < 'a' && strings.ToUpper(c.name) != c.name {
-			continue // a class is named in too many places to show one
-		}
-		for _, h := range list { // the first linked file that uses it
-			if _, linked := ix.G.W[c.i][h.I]; !linked || h.I == c.i {
-				continue
-			}
-			g := ix.G.Files[h.I]
-			at, _ := useLines(ix.Root, g.Path, 1, c.name)
-			if len(at) == 0 {
-				continue
-			}
-			picks = append(picks, pick{h.I, part{from: max(1, at[0]-4), to: min(g.Lines, at[0]+6)}, c.w * .8})
-			break
+		if c.name != "" {
+			p.helpers(f, lines, c.part, q)
 		}
 	}
 	return any
 }
 
+// helpers names what the quoted lines use from the rest of their file: constants
+// with their value, functions with their lines.
+func (p *page) helpers(f *x.File, lines []string, c part, q []string) {
+	used := map[string]bool{}
+	for i := c.from; i <= min(c.to, len(lines)); i++ {
+		for _, w := range strings.FieldsFunc(lines[i-1], func(r rune) bool { return r > 0x7f || !wordChar(r) }) {
+			used[w] = true
+		}
+	}
+	var all []x.Symbol
+	for _, y := range f.Syms {
+		if used[y.Name] && y.Start <= len(lines) && y.Kind != "class" && (y.Start > c.to || y.End < c.from) && len(text.Split(y.Name)) > 1 {
+			all = append(all, y)
+		}
+	}
+	place := func(y x.Symbol) int { // the value of a constant costs one line and saves a search
+		if y.Kind == "const" && y.Start == y.End {
+			return 100
+		}
+		return matches(y.Name, q)
+	}
+	sort.SliceStable(all, func(i, j int) bool { return place(all[i]) > place(all[j]) })
+	var out []string
+	for _, y := range all[:min(8, len(all))] {
+		if y.Start == y.End && y.Kind == "const" {
+			out = append(out, fmt.Sprintf("%d %s", y.Start, cutLine(maskFor(f.Lang, lines[y.Start-1]))))
+			continue
+		}
+		out = append(out, span(y.Start, y.End)+" "+y.Name)
+	}
+	if len(out) > 0 {
+		p.put("used above, same file: " + strings.Join(out, " | "))
+	}
+}
+
+// matches counts the search words in a name.
+func matches(name string, q []string) int {
+	n := 0
+	for _, w := range text.Split(name) {
+		if slices.Contains(q, w) {
+			n++
+		}
+	}
+	return n
+}
+
 // document shows a short document in full. Of a longer one it shows the opening,
 // the sections that fit best and where the others start.
-func (ix *Index) document(p *page, f *x.File, lines []string, q []string) bool {
-	if text.Tokens(strings.Join(lines, "\n"))+2*len(lines) <= wholeTokens {
-		return p.excerpt(f, "", lines, 1, len(lines), wholeTokens+200)
+func (ix *Index) document(p *page, f *x.File, lines []string, q []string, whole int) bool {
+	if text.Tokens(strings.Join(lines, "\n"))+2*len(lines) <= whole {
+		return p.excerpt(f, "", lines, 1, len(lines), whole+200)
 	}
 	all := sections(lines)
 	ix.rate(all, lines, q)
@@ -110,9 +162,12 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string) bool {
 		order[k] = k + 1
 	}
 	sort.SliceStable(order, func(i, j int) bool { return all[order[i]].v > all[order[j]].v })
-	left := wholeTokens - size(all[0], openTokens)
+	left := whole - size(all[0], openTokens)
 	show := map[int]bool{0: true}
 	for _, k := range order {
+		if all[k].v < all[order[0]].v*.35 {
+			break
+		}
 		if n := size(all[k], docTokens); n <= left {
 			left -= n
 			show[k] = true
@@ -124,6 +179,8 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string) bool {
 		switch {
 		case k == 0:
 			any = p.excerpt(f, "", lines, s.from, s.to, openTokens)
+		case show[k] && size(s, 1<<20) > docTokens:
+			any = p.excerpt(f, s.name, lines, ix.start(lines, s, q), s.to, docTokens) || any
 		case show[k]:
 			any = p.excerpt(f, "", lines, s.from, s.to, docTokens) || any
 		case len(rest) < 15:
@@ -134,6 +191,37 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string) bool {
 		p.line("other sections: " + strings.Join(rest, "; "))
 	}
 	return any
+}
+
+// start returns the line of a long section from which docTokens cover the search
+// words best. A long table is of no use when it is cut before the row in question.
+func (ix *Index) start(lines []string, s part, q []string) int {
+	want := map[string]float64{}
+	for _, w := range q {
+		want[w] = ix.docs.idf(w)
+	}
+	best, at := 0., s.from
+	for a := s.from; a <= s.to; a++ {
+		v, left := 0., docTokens
+		seen := map[string]bool{}
+		for i := a; i <= s.to; i++ {
+			if left -= text.Tokens(lines[i-1]) + 2; left < 0 {
+				break
+			}
+			text.EachWord(lines[i-1], func(w string) {
+				if x, ok := want[w]; ok {
+					if v += .1 * x; !seen[w] {
+						seen[w] = true
+						v += x
+					}
+				}
+			})
+		}
+		if v > best*1.001 {
+			best, at = v, a
+		}
+	}
+	return at
 }
 
 func overlaps(shown []part, r part) bool {
@@ -147,28 +235,39 @@ func overlaps(shown []part, r part) bool {
 
 // source returns the lines of a file, or nil when it must not be quoted.
 func (ix *Index) source(path string) []string {
-	src, err := scan.Read(ix.Root, path)
-	if err != nil || src == "" || strings.Contains(src, "PRIVATE KEY-----") {
+	l := ix.lines(path)
+	if keyFile(l) {
 		return nil
 	}
-	return strings.Split(src, "\n")
+	return l
+}
+
+func keyFile(lines []string) bool {
+	return slices.ContainsFunc(lines, func(s string) bool { return strings.Contains(s, "PRIVATE KEY-----") })
 }
 
 // excerpt adds numbered lines of one file, as many as fit the limit and the page.
 func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit int) bool {
 	head := "\n== " + f.Path + " "
+	high := maxLines
+	if limit == firstTokens {
+		high = firstLines
+	}
+	if to-from < high+high/3 && text.Tokens(strings.Join(lines[from-1:to], "\n"))+3*(to-from) < limit+limit/3 {
+		high, limit = high+high/3, limit+limit/3 // almost all of it fits, and a cut invites to open the rest
+	}
 	left := min(limit, p.left) - text.Tokens(head+name) - 12
 	var b strings.Builder
 	last := from - 1
-	for i := from; i <= to && (f.Lang == "doc" || i < from+maxLines); i++ {
+	for i := from; i <= to && (f.Lang == "doc" || i < from+high); i++ {
 		l := strings.TrimRight(lines[i-1], " \t")
 		if f.Lang == "doc" {
 			l = text.Mask(l)
 		} else {
+			l = maskFor(f.Lang, l) // before the cut, as a pattern may need the end of a value
 			if len(l) > lineChars {
 				l = strings.ToValidUTF8(l[:lineChars], "") + " [cut]"
 			}
-			l = maskFor(f.Lang, l)
 		}
 		l = fmt.Sprintf("%d %s\n", i, l)
 		n := text.Tokens(l) + 1
@@ -193,11 +292,12 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 }
 
 // maskFor hides credentials without hiding ordinary expressions in program code.
+// Shell scripts and documents write values without quotes, so more is hidden there.
 func maskFor(lang, line string) string {
-	if lang == "php" || lang == "js" {
-		return text.MaskCode(line)
+	if lang == "doc" || lang == "shell" {
+		return text.Mask(line)
 	}
-	return text.Mask(line)
+	return text.MaskCode(line)
 }
 
 // sections splits a document at its headings. There is always at least one.
@@ -227,7 +327,7 @@ func sections(lines []string) []part {
 			add(i)
 			start = i
 		}
-		name = strings.TrimSpace(strings.TrimLeft(l, "#"))
+		name = text.Mask(strings.TrimSpace(strings.TrimLeft(l, "#")))
 	}
 	add(len(lines))
 	if len(out) == 0 {
@@ -260,11 +360,22 @@ func (ix *Index) rate(all []part, lines []string, q []string) {
 				}
 			})
 		}
-		for w, n := range seen {
-			s.v += n * ix.docs.idf(w)
+		for _, w := range q { // not over the map: the order of a sum changes its last digit
+			s.v += seen[w] * ix.docs.idf(w)
 		}
-		if n := strings.ToLower(s.name); strings.Contains(n, "how it works") || strings.Contains(n, "overview") {
+		links := 0
+		for _, l := range lines[s.from-1 : s.to] {
+			if strings.Contains(l, "](#") {
+				links++
+			}
+		}
+		switch n := strings.ToLower(s.name); {
+		case links > 3 && links*2 > s.to-s.from: // a table of contents names everything and says nothing
+			s.v = 0
+		case strings.Contains(n, "how it works") || strings.Contains(n, "overview"):
 			s.v += .5 * sum
+		case strings.HasPrefix(n, "test"): // the answer lists the tests anyway
+			s.v *= .3
 		}
 	}
 }

@@ -8,24 +8,39 @@ import (
 
 // A file at the size limit must stay cheap even when it is broken on purpose.
 func TestLargeBrokenFiles(t *testing.T) {
-	if raceOn {
-		t.Skip("the race detector makes timing meaningless")
+	if raceOn || testing.Short() {
+		t.Skip("slow, and the race detector makes timing meaningless")
 	}
 	const size = 390_000
 	for name, unit := range map[string]string{
 		"open functions": "function a() {\n", "open quotes": "'a\n", "heredocs": "$a = <<<X\n", "templates": "`${", "comments": "/* a\n",
 		"calls": "Route::get('/a', [A::class, 'b'])\n", "groups": "Route::prefix('a')->group(function () {\n", "braces": "{a,b}/", "regex": "=/a[\n", "imports": "import a\n", "words": "a.b/c ",
+		"indents": "  \n", "defs": "def a\n", "classes": "class A {\n", "attributes": "@a(\n", "quotes3": "\"\"\"\n", "chars": "'\\", "generics": "A<", "types": "A a ", "chain": "a::", "uses": "use a::{", "stars": "a* ", "parens": "a(", "numbers": "1, ", "lists": "[\"a\", ", "consts": "A_B = 1\n", "at": "@", "php classes": "class A\n", "php functions": "function a(\n", "php constants": "const A =\n", "open regex": "=/[", "regex in call": "(/[a", "hash": "#[a]\n", "spaces": "a                ",
+		"alias lists": "alias A.{\n", "branches": "#if\n#el\n{\n", "nested branches": "#if A\n#else\nif (x) {\n", "macros": "class A_B C ", "tuples": "public (a, b) ", "methods": "  a(\n", "rescues": "def a\nrescue\n", "module names": "__MODULE__\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			src := "<?php\n" + strings.Repeat(unit, size/len(unit))
-			for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.go"} {
-				t0 := time.Now()
-				Parse(p, src)
-				if d := time.Since(t0); d > 2*time.Second {
-					t.Errorf("%s took %v", p, d.Round(time.Millisecond))
+			src := strings.Repeat(unit, size/len(unit))
+			for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.go", "a.py", "a.java", "a.kt", "a.scala", "a.cs", "a.cc", "a.rs", "a.rb", "a.swift", "a.dart", "a.ex", "a.lua", "a.sh", "a.proto", "a.graphql", "a.scss", "views/a.html", "a.vue"} {
+				if strings.HasSuffix(p, ".php") {
+					src = "<?php\n" + src
 				}
+				quick(t, p, src)
 			}
 		})
+	}
+	// These need a beginning and an end to do harm.
+	quick(t, "tests/ATest.php", "<?php\n$this->get('"+strings.Repeat("{$a", size/3)+"')")
+	quick(t, "a.ex", "defmodule A"+strings.Repeat("b", 20_000)+" do\n"+strings.Repeat("__MODULE__\n", 34_000))
+	quick(t, "a.c", strings.Repeat("#if\n#el\n{\n", 23_000)+strings.Repeat("#endif\n", 23_000))
+	quick(t, "a.md", strings.Repeat("{a,b}/", size/6)+"x.md")
+}
+
+func quick(t *testing.T, p, src string) {
+	t.Helper()
+	t0 := time.Now()
+	Parse(p, src)
+	if d := time.Since(t0); d > 5*time.Second {
+		t.Errorf("%s took %v", p, d.Round(time.Millisecond))
 	}
 }

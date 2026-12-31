@@ -1,0 +1,870 @@
+package extract
+
+import (
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Languages that share one extractor. A definition is a keyword and a name; the
+// languages in methods also define functions without a keyword.
+var (
+	keywordName = regexp.MustCompile(`^[ \t]*(?:class\s+|struct\s+)?(?:\[\[[^\]\n]*\]\]\s*)?(?:(?:<(?:->|[^>\n])*>|<(?:[^<>\n]|<[^<>\n]*>)*>)\s*)?(?:[\w.]+(?:<[^\n(]*>\??|\?)\.)?((?:self\.)?[A-Za-z_][\w.:]*[?!]?)`)
+	methodSym   = regexp.MustCompile(`(?m)^([ \t]*)(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:[\w.:<>\[\],?&*~]+[ \t*&]+)*?([~A-Za-z_][\w:~]*(?:\.\w+)?)[ \t]*(?:<[^>\n]*>|<(?:[^<>(\n]|<[^<>(\n]*>)*>|\n[ \t]*)?\(`)
+	constSym    = regexp.MustCompile(`(?m)^[ \t]*(?:#[ \t]*define[ \t]+|(?:[\w<>\[\].]+[ \t]+)*?)([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b[ \t]*(?:[:=]|$|[ \t]["\d(])`)
+	notFunc     = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|new|else|do|try|throw|sizeof|typeof|defined|using|lock|foreach|synchronized|assert|await|yield|delete|case|when|with|super|this|base|in|is|as|not|and|or|operator|decltype|alignof|static_assert|__attribute__|require|print|echo|function|Function)$`)
+
+	jvmPackage = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)`)
+	jvmImport  = regexp.MustCompile(`(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.[*_]|\.\{[^}]*\})?)`)
+	csSpace    = regexp.MustCompile(`(?m)^\s*namespace\s+([\w.]+)`)
+	csUsing    = regexp.MustCompile(`(?m)^\s*(?:global\s+)?using\s+(static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;`)
+	cInclude   = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*(?:include|import)[ \t]*[<"]([^>"\n]+)[>"]`)
+	rustUse    = regexp.MustCompile(`(?m)^\s*(?:pub(?:\([a-z: ]+\))?\s+)?use\s+([^;]+);`)
+	rustMod    = regexp.MustCompile(`(?m)^\s*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+(\w+)\s*;`)
+	rustBody   = regexp.MustCompile(`(?m)^[ \t]*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+\w+\s*\{`)
+	rustPath   = regexp.MustCompile(`\b(?:crate|super|self)(?:::\w+)+`)
+	rubyReq    = regexp.MustCompile(`(?m)^\s*(require_relative|require|load)\s*\(?\s*["']([\w./\-]+)["']`)
+	dartImport = regexp.MustCompile(`(?m)^\s*(?:import|export|part)\s+["']([^"'\n]+)["']`)
+	luaRequire = regexp.MustCompile(`\brequire\s*\(?\s*["']([\w./\-]+)["']`)
+	shSource   = regexp.MustCompile(`(?m)(?:^|[;&|]|\bthen|\bdo)[ \t]*(?:source|\.|bash|sh|exec)[ \t]+["']?([^\s"';&|]+)`)
+	shRun      = regexp.MustCompile(`(?:^|[\s"'/(])((?:[\w\-]+/)*[\w\-]+\.(?:sh|py|js|rb|php|mjs|ts))\b`)
+	shFunc     = regexp.MustCompile(`(?m)^([ \t]*)(?:function[ \t]+)?([\w\-:]+)[ \t]*\(\)`)
+	cssImport  = regexp.MustCompile(`@(?:import|use|forward)\s+(?:url\(\s*)?["']([^"'\n]+)["']`)
+	protoImp   = regexp.MustCompile(`(?m)^\s*import\s+(?:public\s+|weak\s+)?"([^"\n]+)"`)
+	tplInclude = regexp.MustCompile(`\{%-?\s*(?:include|extends|import|from|embed|use)\s+["']([^"'\n]+)["']|\{\{-?\s*template\s+"([^"\n]+)"`)
+	springMap  = regexp.MustCompile(`@(Get|Post|Put|Patch|Delete|Request)Mapping\s*(?:\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"\n]*)")?`)
+	tplString  = regexp.MustCompile(`"([\w\-]+(?:/[\w\-]+)+)"`)
+	implFor    = regexp.MustCompile(`^[^{;]*?\sfor\s+(?:&?(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*(\w+)`)
+	typeBody   = regexp.MustCompile(`^\s*(?:final\s*)?(?::[^;{()]*)?\{`)
+	macroName  = regexp.MustCompile(`^(?:[A-Z][A-Z0-9_]*|__\w+|alignas)$`)
+	behind     = regexp.MustCompile(`^(?:\s*\((?:[^()\n]|\([^()\n]*\))*\))?\s*([A-Za-z_]\w*)\s*(?:final\s*)?(?::[^;{()]*)?\{`)
+	gtest      = regexp.MustCompile(`^\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)`)
+	tuple      = regexp.MustCompile(`^\s*\([^()\n]*\)\??\s+(\w+)\s*(?:<[^>\n]*>)?\(`)
+	statement  = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|function|Function|defined|sizeof|typeof|decltype|alignof|static_assert|__(?:attribute|asm|typeof)__|__declspec)$`)
+	ktValue    = regexp.MustCompile(`(?m)^(?:(?:public|internal|private|const|lateinit)\s+)*(?:val|var)\s+(?:<[^>\n]*>\s*)?(?:\w+\.)?(\w+)`)
+)
+
+// Words that may stand before the keyword of a definition, and the keywords.
+var (
+	modifiers = wordSet("export|public|private|protected|internal|static|async|abstract|final|sealed|open|override|virtual|inline|suspend|operator|infix|tailrec|external|pub|unsafe|const|extern|partial|data|value|case|implicit|lazy|inner|annotation|readonly|ref|file|indirect|mutating|nonisolated|convenience|required|fileprivate|local|default|typedef|fun|class|template")
+	keywords  = wordSet("func|function|def|defp|defmacro|defmodule|defprotocol|class|struct|interface|enum|trait|impl|fn|fun|type|typealias|module|mod|object|protocol|extension|record|mixin|actor|namespace|union|message|service|rpc|input|init")
+)
+
+// definition is a keyword with a name: "public static class Shop".
+type definition struct {
+	indent                   string
+	kw, kwEnd, name, nameEnd int
+}
+
+// definitions finds the lines that define something with a keyword. It is a
+// hand-written pattern, because it runs on every line of most languages.
+func definitions(s string, limit int) []definition {
+	var out []definition
+	done := 0
+	for at, next := 0, 0; at < len(s) && len(out) < limit; at = next {
+		to := lineEnd(s, at)
+		if next = to + 1; at < done {
+			continue
+		}
+		i := at
+		for i < to && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		var starts [12]int // of words before which only modifiers stand
+		n := 0
+		for ; i >= 0 && n < len(starts); n++ {
+			starts[n], i = i, modifier(s[:to], i)
+		}
+		for n--; n >= 0; n-- { // "class" and "fun" can be both
+			a := starts[n]
+			b := a
+			for b < to && ascii(s[b]) {
+				b++
+			}
+			if s[a:b] == "macro_rules" && b < to && s[b] == '!' {
+				b++
+			} else if !keywords[s[a:b]] {
+				continue
+			}
+			if m := keywordName.FindStringSubmatchIndex(s[b:lineEnd(s, min(len(s), next))]); m != nil {
+				out = append(out, definition{s[at:starts[0]], a, b, b + m[2], b + m[3]})
+				done = b + m[1]
+				break
+			}
+		}
+	}
+	return out
+}
+
+// modifier returns the start of the next word when a modifier stands at i, or -1.
+func modifier(l string, i int) int {
+	j := i
+	if j < len(l) && l[j] == '@' { // an annotation, maybe with arguments
+		j++
+	}
+	from := j
+	for j < len(l) && ascii(l[j]) {
+		j++
+	}
+	w := l[from:j]
+	if w == "" || from == i && !modifiers[w] {
+		return -1
+	}
+	space := func(k int) int {
+		for k < len(l) && (l[k] == ' ' || l[k] == '\t') {
+			k++
+		}
+		return k
+	}
+	open, end := byte('('), ")"
+	switch {
+	case w == "extern":
+		if k := space(j); k < len(l) && l[k] == '"' {
+			if k = space(k + 1); k < len(l) && l[k] == '"' { // the text is blank
+				j = k + 1
+			}
+		}
+		open = 0
+	case w == "template" && from == i:
+		if j = space(j); j == len(l) || l[j] != '<' {
+			return -1
+		}
+		open, end = '<', ">"
+	case w != "pub" && from == i:
+		open = 0
+	}
+	if open != 0 && j < len(l) && l[j] == open {
+		k := strings.Index(l[j:], end)
+		if k < 0 {
+			return -1
+		}
+		j += k + 1
+	}
+	if k := space(j); k > j && k < len(l) {
+		return k
+	}
+	return -1
+}
+
+// Languages whose blocks end by indentation or with a word instead of a brace.
+var noBraces = map[string]bool{"ruby": true, "elixir": true, "lua": true, "graphql": false}
+
+// Languages with functions that have no keyword of their own.
+var methods = map[string]bool{"java": true, "csharp": true, "c": true, "dart": true}
+
+func parseOther(f *File, src string) {
+	st, known := styles[f.Lang]
+	if !known {
+		st = style{}
+	}
+	code, bare := blankFor(src, st)
+	f.Role = topComment(src, st)
+	switch f.Lang {
+	case "css", "template":
+		for _, m := range near(cssImport, code, 200, "@import", "@use", "@forward") {
+			f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1)})
+		}
+		for _, m := range near(tplInclude, code, 200, "{%", "{{") {
+			f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1) + group(code, m, 2)})
+		}
+		return
+	}
+	ix := newLineIndex(src)
+	lines := strings.Split(bare, "\n")
+	match := map[int]int{}
+	if f.Lang == "c" {
+		bare = oneBranch(bare)
+	}
+	if !noBraces[f.Lang] {
+		match = braces(bare)
+	}
+	end := func(at, line int, ind string) (int, bool) { // last line, and whether there is a body
+		if noBraces[f.Lang] {
+			return blockEnd(lines, line, ind), true
+		}
+		depth := 0
+		args, fields := false, false                    // C++: Shop(int n) : count_{n}, open_(true) {
+		for i := at; i < min(len(bare), at+6000); i++ { // no head of a function is longer
+			switch bare[i] {
+			case '(', '[':
+				depth++
+			case ')', ']':
+				depth--
+				args = args || depth == 0
+			case ':':
+				fields = fields || args && depth == 0 && f.Lang == "c"
+			case ';':
+				if depth <= 0 {
+					return ix.at(i), false
+				}
+			case '=':
+				if depth <= 0 && (f.Lang == "kotlin" || f.Lang == "scala" || f.Lang == "dart" || f.Lang == "csharp") { // fun f() = expression
+					return blockEnd(lines, line, ind), true
+				}
+			case '{':
+				if e, ok := match[i]; depth <= 0 && !ok {
+					return f.Lines, true
+				} else if fields && depth <= 0 && word(bare[i-1]) {
+					i = e
+				} else if depth <= 0 {
+					return ix.at(e), true
+				}
+			case '\n':
+				if depth <= 0 && (f.Lang == "kotlin" || f.Lang == "swift" || f.Lang == "scala" || f.Lang == "graphql") && !opens(bare, i) {
+					return ix.at(i), false
+				}
+			}
+		}
+		return line, false
+	}
+	seen := map[int]bool{}
+	defs := map[int]string{} // lines that define a type, with the keyword; an extension only adds to one
+	for _, d := range definitions(bare, 3000) {
+		kw, name := bare[d.kw:d.kwEnd], strings.TrimRight(strings.TrimPrefix(bare[d.name:d.nameEnd], "self."), ".:")
+		kind := "func"
+		switch kw {
+		case "class", "struct", "interface", "enum", "trait", "impl", "object", "protocol", "extension", "record", "defmodule", "defprotocol", "mixin", "actor", "message", "service", "input", "union":
+			kind = "class"
+		case "module", "mod", "namespace":
+			if f.Lang != "ruby" {
+				continue
+			}
+			kind = "class"
+		case "type", "typealias":
+			kind = "type"
+		case "init":
+			continue
+		}
+		if name == "" || name == "var" || name == "let" || kind != "func" && notFunc.MatchString(name) && !macroName.MatchString(name) || kind == "func" && f.Lang == "c" {
+			continue // a function may be called delete or new
+		}
+		in := ""
+		if i := strings.LastIndexAny(name, ".:"); i >= 0 && kind == "func" && f.Lang != "elixir" {
+			if in, name = strings.TrimRight(name[:i], ".:"), name[i+1:]; f.Lang == "kotlin" {
+				in = "" // an extension function is imported by its own name
+			}
+		}
+		if kw == "impl" { // impl Trait for Type
+			if t := implFor.FindStringSubmatch(bare[d.name:min(len(bare), d.nameEnd+200)]); t != nil {
+				name = t[1]
+			}
+			name = name[strings.LastIndexByte(name, ':')+1:]
+		}
+		if rest := bare[d.nameEnd:min(len(bare), d.nameEnd+300)]; f.Lang == "c" && !typeBody.MatchString(rest) && macroName.MatchString(name) && behind.MatchString(rest) {
+			m := behind.FindStringSubmatchIndex(rest) // class LIB_EXPORT Shop {
+			name, d.nameEnd = rest[m[2]:m[3]], d.nameEnd+m[3]
+		} else if f.Lang == "c" && !typeBody.MatchString(rest) {
+			continue // a function that returns a struct, or a variable
+		}
+		a := ix.at(d.kw)
+		e, body := end(d.nameEnd, a, d.indent)
+		if f.Lang == "c" && !body || name == "" {
+			continue
+		}
+		seen[a] = true
+		f.Syms = append(f.Syms, Symbol{Name: name, Kind: kind, In: in, Start: a, End: max(a, e)})
+		if kind == "class" && kw != "extension" {
+			defs[a] = kw
+		}
+	}
+	if f.Lang == "shell" {
+		for _, m := range shFunc.FindAllStringSubmatchIndex(bare, 1000) {
+			if a := ix.at(m[4]); !seen[a] {
+				e, _ := end(m[5], a, "")
+				f.Syms = append(f.Syms, Symbol{Name: bare[m[4]:m[5]], Kind: "func", Start: a, End: max(a, e)})
+			}
+		}
+	}
+	if methods[f.Lang] {
+		types := map[string]bool{}
+		for _, y := range f.Syms {
+			types[y.Name] = y.Kind == "class"
+		}
+		for _, m := range onLines(methodSym, bare, 5000, func(l, next string) bool {
+			return strings.IndexByte(l, '(') >= 0 || strings.HasPrefix(strings.TrimLeft(next, " \t"), "(")
+		}) {
+			name, a := bare[m[4]:m[5]], ix.at(m[4])
+			head := strings.TrimSpace(bare[m[3]:m[4]])
+			if t := tuple.FindStringSubmatchIndex(bare[m[5]:lineEnd(bare, m[5])]); f.Lang == "csharp" && t != nil && modifiers[name] { // public (int, string) Find(
+				name, head, m[5] = bare[m[5]+t[2]:m[5]+t[3]], name, m[5]+t[3]
+			}
+			if of, n, ok := strings.Cut(name, "."); ok && f.Lang == "csharp" && head != "" { // void IShop.Save(
+				name = n
+			} else if ok && (f.Lang != "dart" || !types[of]) {
+				continue // a call; in Dart also a constructor with a name
+			}
+			if seen[a] || strings.HasSuffix(name, ":") || statement.MatchString(name) || head == "" && notFunc.MatchString(name) || notFunc.MatchString(firstWord(head)) || strings.HasSuffix(head, "=") || strings.HasSuffix(head, ".") {
+				continue
+			}
+			if f.Lang == "c" && len(m) > 3 && m[3]-m[2] > 0 && head == "" {
+				continue // a call inside a function
+			}
+			e, body := end(m[5], a, bare[m[2]:m[3]])
+			if !body {
+				continue
+			}
+			in := ""
+			if i := strings.LastIndex(name, "::"); i >= 0 {
+				in, name = name[:i], name[i+2:]
+			} else if of, n, ok := strings.Cut(name, "."); ok {
+				in, name = of, n
+			} else if t := gtest.FindStringSubmatch(bare[m[5]:lineEnd(bare, m[5])]); t != nil && f.Lang == "c" && strings.Contains(name, "TEST") {
+				in, name = t[1], t[2]
+			}
+			if name == "" {
+				continue
+			}
+			seen[a] = true
+			f.Syms = append(f.Syms, Symbol{Name: name, Kind: "func", In: in, Start: a, End: max(a, e)})
+		}
+	}
+	for _, m := range onLines(constSym, bare, 500, func(l, _ string) bool { return strings.IndexByte(l, '_') > 0 }) {
+		if a := ix.at(m[2]); !seen[a] && depthless(bare, m[0]) {
+			seen[a] = true
+			f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: a})
+		}
+	}
+	if f.Lang == "kotlin" {
+		for _, m := range near(ktValue, bare, 100, "val ", "var ") {
+			if a := ix.at(m[2]); !seen[a] {
+				e := a
+				if l := strings.TrimRight(lines[a-1], " \t"); deeper(lines, a, "") || strings.HasSuffix(l, "(") || strings.HasSuffix(l, "{") { // val sizes = listOf(
+					e = blockEnd(lines, a, "")
+				}
+				f.Syms = append(f.Syms, Symbol{Name: group(bare, m, 1), Kind: "const", Start: a, End: e})
+			}
+		}
+	}
+	nest(f)
+	f.Types = ownTypes(f, defs)
+	if f.Role == "" {
+		f.Role = docAbove(src, f.Syms)
+	}
+	if mark := attribute[f.Lang]; mark != "" { // the attributes above belong to the definition
+		for i := range f.Syms {
+			for y := &f.Syms[i]; y.Start > 1; y.Start-- {
+				l := strings.TrimSpace(lines[y.Start-2])
+				if !strings.HasPrefix(l, mark) || strings.HasSuffix(l, ";") || strings.HasSuffix(l, "}") {
+					break
+				}
+			}
+		}
+	}
+	otherRefs(f, code, bare, match)
+}
+
+// core matches classes of Ruby itself, which programs open again to add methods.
+var core = regexp.MustCompile(`^(?:Object|String|Symbol|Array|Hash|Integer|Float|Numeric|Range|Regexp|Proc|Struct|Time|Date|DateTime|File|Dir|IO|Module|Class|Kernel|Enumerable|Comparable|Exception|StandardError)$`)
+
+// ownTypes returns the names by which files use a type without an import: the
+// last part of the name in Swift and Ruby, the full name in Elixir.
+func ownTypes(f *File, defs map[int]string) []string {
+	if f.Lang != "swift" && f.Lang != "ruby" && f.Lang != "elixir" {
+		return nil
+	}
+	inner, direct := map[string]bool{}, map[string]bool{}
+	for _, s := range f.Syms {
+		if s.Kind == "class" {
+			inner[s.In] = true
+		} else {
+			direct[s.In] = true
+		}
+	}
+	var out []string
+	for _, s := range f.Syms {
+		kw := defs[s.Start]
+		if s.Kind != "class" || kw == "" {
+			continue
+		}
+		n := s.Name
+		switch {
+		case f.Lang == "elixir":
+			if s.In != "" {
+				n = s.In + "." + n
+			}
+			out = append(out, n)
+			continue
+		case kw == "module" && inner[n] && !direct[n]: // only a wrapper, as "module Rails" around a class
+			continue
+		}
+		if n = n[strings.LastIndexAny(n, ".:")+1:]; f.Lang != "ruby" || !core.MatchString(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+var (
+	exName  = regexp.MustCompile(`\b[A-Z]\w*(?:\.[A-Z]\w*)*`)
+	exAlias = regexp.MustCompile(`(?m)^[ \t]*alias[ \t]+([\w.]*\w)(?:(\.\{)|[ \t]*,[ \t]*as:[ \t]*(\w+))?`)
+)
+
+// elixirNames returns the full names of the modules that a file uses.
+func elixirNames(bare, self string) []string {
+	short := map[string]string{}
+	learn := func(as, full string) {
+		if as == "" {
+			as = full[strings.LastIndexByte(full, '.')+1:]
+		}
+		short[as] = full
+	}
+	if len(self) < 100 { // a longer one would blow up the text
+		bare = strings.ReplaceAll(bare, "__MODULE__", self)
+	}
+	for _, m := range near(exAlias, bare, 2000, "alias ") {
+		full, list := strings.TrimSuffix(group(bare, m, 1), "."), ""
+		if m[4] < 0 {
+			learn(group(bare, m, 3), full)
+		} else if rest := bare[m[5]:min(len(bare), m[5]+4000)]; strings.IndexByte(rest, '}') > 0 {
+			list = rest[:strings.IndexByte(rest, '}')]
+		}
+		for _, n := range strings.FieldsFunc(list, func(r rune) bool { return r != '.' && !word(byte(r)) }) {
+			learn("", full+"."+n)
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	use := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	for _, m := range exName.FindAllStringIndex(bare, -1) {
+		if strings.HasPrefix(bare[m[1]:], ".{") {
+			continue // the names in the list are what is used
+		}
+		head, rest, _ := strings.Cut(bare[m[0]:m[1]], ".")
+		if full := short[head]; full != "" {
+			head = full
+		}
+		if rest != "" {
+			head += "." + rest
+		}
+		use(head)
+	}
+	for _, as := range sortedKeys(short) { // also those written as Shop.{Order, Item}
+		use(short[as])
+	}
+	return out
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// oneBranch blanks the braces of an #else branch when the first branch opens or
+// closes a block, because only one of the two is compiled. When the first one is
+// balanced, the braces of the other one belong to code further down.
+func oneBranch(s string) string {
+	type group struct {
+		first, net int // open braces of the first and of the current branch
+		sum        int // of all branches that count
+		from       int // where the braces of the current branch start in at
+		other      bool
+	}
+	b := []byte(s)
+	var at []int // braces that count
+	var open []group
+	end := func() { // of the current branch
+		g := &open[len(open)-1]
+		switch {
+		case !g.other:
+			g.first, g.sum = g.net, g.net
+		case g.net != 0 && g.first != 0:
+			for _, i := range at[g.from:] {
+				b[i] = ' '
+			}
+			at = at[:g.from]
+		default:
+			g.sum += g.net
+		}
+	}
+	for i := 0; i < len(s); {
+		to := lineEnd(s, i)
+		if l := strings.TrimLeft(s[i:to], " \t"); strings.HasPrefix(l, "#") {
+			switch l = strings.TrimLeft(l[1:], " \t"); {
+			case strings.HasPrefix(l, "if"):
+				open = append(open, group{from: len(at)})
+			case strings.HasPrefix(l, "el") && len(open) > 0:
+				end()
+				g := &open[len(open)-1]
+				g.net, g.from, g.other = 0, len(at), true
+			case strings.HasPrefix(l, "endif") && len(open) > 0:
+				end()
+				sum := open[len(open)-1].sum
+				if open = open[:len(open)-1]; len(open) > 0 {
+					open[len(open)-1].net += sum
+				}
+			}
+			for to < len(s) && strings.HasSuffix(strings.TrimRight(s[i:to], " \t"), "\\") { // the rest of a macro
+				i, to = to+1, lineEnd(s, to+1)
+			}
+		} else if len(open) > 0 {
+			for k := i; k < to; k++ {
+				switch s[k] {
+				case '{':
+					open[len(open)-1].net++
+					at = append(at, k)
+				case '}':
+					open[len(open)-1].net--
+					at = append(at, k)
+				}
+			}
+		}
+		i = to + 1
+	}
+	return string(b)
+}
+
+// attribute says how a line with an attribute or annotation starts.
+var attribute = map[string]string{"java": "@", "kotlin": "@", "scala": "@", "swift": "@", "dart": "@", "csharp": "[", "rust": "#["}
+
+func firstWord(s string) string {
+	if w := strings.Fields(s); len(w) > 0 {
+		return w[0]
+	}
+	return ""
+}
+
+// opens reports whether the statement goes on after the line break at i.
+func opens(s string, i int) bool {
+	j := i + 1
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
+		j++
+	}
+	return j < len(s) && (s[j] == '{' || s[j] == ':' || s[j] == '=' || strings.HasPrefix(s[j:], "where"))
+}
+
+// depthless reports whether the line at i is indented like a member or less, so
+// that constants inside function bodies are left out.
+func depthless(s string, i int) bool {
+	n := 0
+	for ; i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n'); i++ {
+		switch s[i] {
+		case '\t':
+			n += 4
+		case '\n':
+			n = 0
+		default:
+			n++
+		}
+	}
+	return n <= 4
+}
+
+// nest names the class around each symbol and drops functions inside functions.
+func nest(f *File) {
+	sort.SliceStable(f.Syms, func(i, j int) bool {
+		if f.Syms[i].Start != f.Syms[j].Start {
+			return f.Syms[i].Start < f.Syms[j].Start
+		}
+		return f.Syms[i].End > f.Syms[j].End
+	})
+	var open []Symbol
+	out := f.Syms[:0]
+	for _, s := range f.Syms {
+		for len(open) > 0 && open[len(open)-1].End < s.Start {
+			open = open[:len(open)-1]
+		}
+		if n := len(open); n > 0 {
+			o := open[n-1]
+			if o.Kind == "func" && o.End > o.Start {
+				continue
+			}
+			if s.In == "" && o.Kind == "class" {
+				s.In = o.Name
+			}
+		}
+		if s.Kind == "class" || s.Kind == "func" {
+			open = append(open, s)
+		}
+		if n := len(out); n > 0 && s.Kind == "func" && out[n-1].Kind == "func" && out[n-1].Name == s.Name && out[n-1].In == s.In && s.Start-out[n-1].End <= 2 {
+			out[n-1].End = s.End // several heads of one function, or overloads
+			continue
+		}
+		out = append(out, s)
+	}
+	f.Syms = out
+}
+
+// topComment returns the first sentence of a comment at the top of the file
+// unless it is a licence.
+func topComment(src string, st style) string {
+	s := strings.TrimLeft(src, "\ufeff \t\n")
+	if strings.HasPrefix(s, "#!") {
+		_, s, _ = strings.Cut(s, "\n")
+		s = strings.TrimLeft(s, " \t\n")
+	}
+	doc := ""
+	for _, l := range st.line {
+		if strings.HasPrefix(s, l) {
+			var d []string
+			for _, t := range strings.SplitN(s, "\n", 12) {
+				if !strings.HasPrefix(t, l) {
+					break
+				}
+				d = append(d, strings.TrimLeft(t, l+"! "))
+			}
+			doc = strings.Join(d, "\n")
+		}
+	}
+	for _, b := range st.block {
+		if r, ok := strings.CutPrefix(s, b[0]); ok {
+			doc, _, _ = strings.Cut(r, b[1])
+			doc = strings.TrimLeft(doc, "!*")
+		}
+	}
+	if l := strings.ToLower(doc); strings.Contains(l, "copyright") || strings.Contains(l, "licen") || strings.Contains(l, "eslint") || strings.Contains(l, "frozen_string") {
+		return ""
+	}
+	return firstSentence(doc)
+}
+
+// docAbove returns the first sentence of the comment above the first type.
+func docAbove(src string, syms []Symbol) string {
+	at := 0
+	for _, s := range syms {
+		if s.Kind == "class" {
+			at = s.Start
+			break
+		}
+	}
+	if at < 2 {
+		return ""
+	}
+	lines := strings.SplitN(src, "\n", at)
+	var doc []string
+	for i := at - 2; i >= 0 && i >= at-60; i-- {
+		t := strings.TrimSpace(lines[i])
+		switch {
+		case strings.HasPrefix(t, "@") || strings.HasPrefix(t, "#[") || strings.HasPrefix(t, "[") && len(doc) == 0:
+			continue
+		case strings.HasPrefix(t, "///"), strings.HasPrefix(t, "*"), strings.HasPrefix(t, "/**"), strings.HasPrefix(t, "# "), len(doc) > 0 && !strings.HasPrefix(doc[0], "///") && t != "" && strings.HasSuffix(doc[len(doc)-1], "*/"):
+			doc = append(doc, t)
+			if !strings.HasPrefix(t, "/**") {
+				continue
+			}
+		}
+		break
+	}
+	for i, j := 0, len(doc)-1; i < j; i, j = i+1, j-1 {
+		doc[i], doc[j] = doc[j], doc[i]
+	}
+	d := strings.TrimSuffix(strings.Join(doc, "\n"), "*/")
+	d = strings.NewReplacer("/**", "", "///", "", "<summary>", "", "</summary>", "", "# ", "").Replace(d)
+	if l := strings.ToLower(d); strings.Contains(l, "licen") || strings.Contains(l, "copyright") {
+		return ""
+	}
+	return firstSentence(d)
+}
+
+// otherRefs collects the imports of the language, written so that the graph can
+// resolve them, and the type names that the file uses.
+func otherRefs(f *File, code, bare string, match map[int]int) {
+	add := func(k RefKind, n string) { f.Refs = append(f.Refs, Ref{Kind: k, Name: n}) }
+	names := func(k RefKind) {
+		seen := map[string]bool{}
+		capitals(bare, func(from, to int) {
+			if n := bare[from:to]; !seen[n] && strings.ContainsAny(n, "abcdefghijklmnopqrstuvwxyz") {
+				seen[n] = true
+				add(k, n)
+			}
+		})
+	}
+	top := func() { // types that other files can import
+		for _, s := range f.Syms {
+			if s.In == "" {
+				f.Classes = append(f.Classes, s.Name)
+			}
+		}
+	}
+	slash := func(n string) string { return strings.ReplaceAll(n, ".", `\`) }
+	if f.Lang == "java" || f.Lang == "kotlin" || f.Lang == "ruby" {
+		for _, m := range near(tplString, code, 0, "/") {
+			add(MaybeView, group(code, m, 1))
+		}
+	}
+	switch f.Lang {
+	case "java", "kotlin", "scala":
+		if m := near(jvmPackage, bare, 200, "package"); m != nil {
+			f.Namespace = slash(group(bare, m[0], 1))
+		}
+		top()
+		for _, m := range near(jvmImport, bare, 400, "import") {
+			n := group(bare, m, 1)
+			if p, list, ok := strings.Cut(n, ".{"); ok { // scala: import a.b.{C, D}
+				for _, c := range strings.FieldsFunc(list, func(r rune) bool { return !word(byte(r)) }) {
+					add(Class, slash(p+"."+c))
+				}
+			} else if p, ok := strings.CutSuffix(strings.TrimSuffix(n, "_"), "."); ok || strings.HasSuffix(n, ".*") {
+				add(Namespace, slash(strings.TrimSuffix(p, ".*")))
+			} else {
+				add(Class, slash(n))
+			}
+		}
+		names(SameNS)
+		springRoutes(f, code)
+	case "csharp":
+		if m := near(csSpace, bare, 200, "namespace"); m != nil {
+			f.Namespace = slash(group(bare, m[0], 1))
+		}
+		top()
+		for _, m := range near(csUsing, bare, 200, "using") {
+			if n := slash(group(bare, m, 2)); group(bare, m, 1) != "" {
+				add(Class, n)
+			} else {
+				add(Namespace, n)
+			}
+		}
+		names(SameNS)
+	case "c":
+		for _, m := range near(cInclude, code, 200, "include", "import") {
+			add(Include, group(code, m, 1))
+		}
+	case "rust":
+		for _, m := range near(rustMod, bare, 100, "mod ") {
+			add(RustPath, "mod::"+group(bare, m, 1))
+		}
+		var inline []window // "mod tests { }" is a module inside of the file
+		for _, m := range near(rustBody, bare, 100, "mod ") {
+			if e, ok := match[m[1]-1]; ok && len(inline) < 100 {
+				inline = append(inline, window{m[1], e})
+			}
+		}
+		up := func(at int, u string) string { // what "super" means there, seen from the file
+			n := 0
+			for _, w := range inline {
+				if w.from <= at && at < w.to {
+					n++
+				}
+			}
+			k := 0
+			for ; k < n && strings.HasPrefix(u, "super::"); k++ {
+				u = u[len("super::"):]
+			}
+			switch {
+			case k < n && u == "super":
+				return ""
+			case k > 0 && u != "super" && !strings.HasPrefix(u, "super::"):
+				return "self::" + u
+			}
+			return u
+		}
+		for _, m := range near(rustUse, bare, 2000, "use ") {
+			for _, u := range expandUse(group(bare, m, 1), 0) {
+				add(RustPath, up(m[2], u))
+			}
+		}
+		for _, m := range near(rustPath, bare, 0, "crate::", "super::", "self::") {
+			add(RustPath, up(m[0], bare[m[0]:m[1]]))
+		}
+	case "ruby":
+		for _, m := range near(rubyReq, code, 200, "require", "load") {
+			n := group(code, m, 2)
+			if group(code, m, 1) == "require" && !strings.Contains(n, "/") {
+				continue // a gem
+			}
+			add(Include, strings.TrimSuffix(n, ".rb")+".rb")
+		}
+		names(Type)
+	case "dart":
+		for _, m := range near(dartImport, code, 200, "import", "export", "part") {
+			n := group(code, m, 1)
+			if r, ok := strings.CutPrefix(n, "package:"); ok {
+				_, r, _ = strings.Cut(r, "/")
+				n = "lib/" + r
+			}
+			if !strings.Contains(n, ":") {
+				add(Include, n)
+			}
+		}
+	case "lua":
+		for _, m := range near(luaRequire, code, 200, "require") {
+			n := strings.ReplaceAll(group(code, m, 1), ".", "/")
+			add(Include, n+".lua")
+			add(Include, n+"/init.lua")
+		}
+	case "shell":
+		for _, re := range [...]*regexp.Regexp{shSource, shRun} {
+			for _, m := range re.FindAllStringSubmatch(code, 300) {
+				n := m[1]
+				if i := strings.LastIndexAny(n, "}$)"); i >= 0 { // "$DIR/lib.sh"
+					if j := strings.IndexByte(n[i:], '/'); j >= 0 {
+						n = n[i+j+1:]
+					}
+				}
+				if path.Ext(n) != "" {
+					add(Include, n)
+				}
+			}
+		}
+	case "proto":
+		for _, m := range near(protoImp, code, 200, "import") {
+			add(Include, group(code, m, 1))
+		}
+	case "swift":
+		names(Type)
+	case "elixir":
+		self := ""
+		if len(f.Types) > 0 {
+			self = f.Types[0]
+		}
+		for _, n := range elixirNames(bare, self) {
+			add(Type, n)
+		}
+	}
+}
+
+// springRoutes reads @GetMapping("/x") and the prefix on the class.
+func springRoutes(f *File, code string) {
+	prefix := ""
+	class := strings.Index(code, " class ")
+	for _, m := range near(springMap, code, 300, "Mapping") {
+		verb, uri := strings.ToLower(group(code, m, 1)), group(code, m, 2)
+		if verb == "request" {
+			if m[0] < class {
+				prefix = uri
+				continue
+			}
+			verb = ""
+		}
+		f.selfRoute(verb, joinURI(prefix, uri))
+	}
+}
+
+// expandUse turns "a::{b::C, d}" into "a::b::C" and "a::d".
+func expandUse(s string, depth int) []string {
+	i := strings.IndexByte(s, '{')
+	if i < 0 || depth > 6 {
+		s, _, _ = strings.Cut(strings.TrimSpace(s), " as ")
+		return []string{strings.TrimSuffix(strings.ReplaceAll(s, " ", ""), "::*")}
+	}
+	head := s[:i]
+	body := s[i+1:]
+	if j := strings.LastIndexByte(body, '}'); j >= 0 {
+		body = body[:j]
+	}
+	var out []string
+	from, open := 0, 0
+	for k := 0; k <= len(body); k++ {
+		switch {
+		case k == len(body) || body[k] == ',' && open == 0:
+			if p := strings.TrimSpace(body[from:k]); p != "" && len(out) < 100 {
+				out = append(out, expandUse(strings.TrimSpace(head)+p, depth+1)...)
+			}
+			from = k + 1
+		case body[k] == '{':
+			open++
+		case body[k] == '}':
+			open--
+		}
+	}
+	return out
+}
