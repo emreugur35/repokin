@@ -150,9 +150,7 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 				}
 			}
 		}
-		parts := strings.Split(f.Path, "/")
-		for k := range parts {
-			s := strings.Join(parts[k:], "/")
+		for s, more := f.Path, true; more; _, s, more = strings.Cut(s, "/") {
 			bySuffix[s] = append(bySuffix[s], i)
 		}
 	}
@@ -583,9 +581,13 @@ func module(by map[string]int, dir, n string, env Env) (t int, internal bool) {
 		}
 	}
 	for _, p := range env.Packages {
-		if n == p.Name {
+		r, ok := strings.CutPrefix(n, p.Name)
+		if !ok {
+			continue
+		}
+		if r == "" {
 			bases = append(bases, path.Join(p.Dir, "src"), p.Dir)
-		} else if r, ok := strings.CutPrefix(n, p.Name+"/"); ok {
+		} else if r, ok = strings.CutPrefix(r, "/"); ok {
 			bases = append(bases, path.Join(p.Dir, r), path.Join(p.Dir, "src", r))
 		}
 	}

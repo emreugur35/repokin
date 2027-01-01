@@ -233,7 +233,7 @@ func TestEveryLineInAnySpelling(t *testing.T) {
 		t.Errorf("%v\n%s", err, s)
 	}
 	for word, want := range map[string]int{"weathercode": 5, "getxcoord": 0, "windspeed": 2} {
-		if n := len(ix.spelled(word, ix.G.Files, ix.full)); n != want {
+		if n := len(ix.spelled(word, ix.G.Files)); n != want {
 			t.Errorf("%s: %d files", word, n)
 		}
 	}

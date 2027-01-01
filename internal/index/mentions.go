@@ -183,7 +183,7 @@ next:
 // spelled is holding for a word whose case does not matter: "weathercode" has to
 // find weatherCode, which is indexed as weather and code. It returns every file
 // whose words can be put together to the word.
-func (ix *Index) spelled(word string, files []*x.File, all *bm25) []*x.File {
+func (ix *Index) spelled(word string, files []*x.File) []*x.File {
 	word = strings.ToLower(word)
 	if len(word) > x.MaxWord || strings.ContainsFunc(word, func(r rune) bool { return r >= 0x80 }) {
 		return files
@@ -192,16 +192,14 @@ func (ix *Index) spelled(word string, files []*x.File, all *bm25) []*x.File {
 		to   int
 		word string
 	}
-	steps := make([][]step, len(word)) // from every position over a word that is known at all
+	steps := make([][]step, len(word)) // from every position over a possible word
 	for i := range word {
 		if !wordChar(rune(word[i])) || word[i] == '_' {
 			steps[i] = append(steps[i], step{i + 1, ""})
 			continue
 		}
-		for j := i + 2; j <= len(word); j++ {
-			if w := text.Stem(word[i:j]); all.post[w] != nil {
-				steps[i] = append(steps[i], step{j, w})
-			}
+		for j := i + 2; j <= len(word) && wordChar(rune(word[j-1])) && word[j-1] != '_'; j++ {
+			steps[i] = append(steps[i], step{j, text.Stem(word[i:j])})
 		}
 	}
 	const single = 3 // letters that stand alone, as in getXCoord, are not indexed
@@ -438,7 +436,7 @@ func numbersOf(l []mention) string {
 // inDocs lists documents that name the word, with line numbers.
 func (ix *Index) inDocs(word string) string {
 	var s []string
-	for k, f := range ix.lookup(ix.spelled(word, ix.docFiles, ix.docs), func(_ *x.File, l []string) []int { return wholeWord(l, word, true) }) {
+	for k, f := range ix.lookup(ix.spelled(word, ix.docFiles), func(_ *x.File, l []string) []int { return wholeWord(l, word, true) }) {
 		if k == 4 {
 			s = append(s, "and more")
 			break
@@ -485,7 +483,7 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 	outside := ix.outside(word, fold)
 	var files []*x.File
 	if fold {
-		files = ix.spelled(word, ix.G.Files, ix.full)
+		files = ix.spelled(word, ix.G.Files)
 	} else {
 		for _, i := range ix.holding(word) {
 			files = append(files, ix.G.Files[i])

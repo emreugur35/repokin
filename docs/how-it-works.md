@@ -16,6 +16,8 @@ fails for another reason than a missing repository, the answer is its error: a w
 the repository ignores.
 
 Every call repeats this step and compares size and modification time. Only changed files are read again.
+After a change the links are worked out anew, which takes 3 to 7 ms for 1,000 files. There is no table of
+all words that would have to follow: a question asks every file for its words, about 1 ms for 1,000 files.
 So the answer is right after an edit, a pull or a branch switch, and there is no index that could go
 stale. An unchanged project costs about 15 to 30 ms per call, one with 22,500 files about 80 ms. Most of
 that is git itself.

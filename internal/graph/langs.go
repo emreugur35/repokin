@@ -329,7 +329,7 @@ func (r *resolver) rust(from, ref string) int {
 	return -1
 }
 
-var includeTry = [...]string{"", ".scss", ".css", ".sass", ".less", ".html", ".jinja", ".twig"}
+var includeTry = [...]string{".scss", ".css", ".sass", ".less", ".html", ".jinja", ".twig"}
 
 // include resolves a file path as written: next to the file, from the root, or
 // by a unique ending. Of several endings the one closest to the file wins.
@@ -342,14 +342,17 @@ func (r *resolver) include(from, n string) int {
 	}
 	dir := path.Dir(from)
 	n = strings.TrimPrefix(n, "/")
+	if i, ok := r.g.ByPath[path.Join(dir, n)]; ok {
+		return i
+	}
+	file := strings.TrimSuffix(path.Join(dir, n+"*"), "*") // with the star no name is taken for a folder, such as ".."
+	partial := strings.TrimSuffix(path.Join(dir, path.Dir(n), "_"+path.Base(n)+"*"), "*")
 	for _, e := range includeTry {
-		if i, ok := r.g.ByPath[path.Join(dir, n+e)]; ok {
+		if i, ok := r.g.ByPath[file+e]; ok {
 			return i
 		}
-		if e != "" { // a partial: "buttons" is _buttons.scss
-			if i, ok := r.g.ByPath[path.Join(dir, path.Dir(n), "_"+path.Base(n)+e)]; ok {
-				return i
-			}
+		if i, ok := r.g.ByPath[partial+e]; ok { // "buttons" is _buttons.scss
+			return i
 		}
 	}
 	c := r.bySuffix[path.Clean(strings.TrimLeft(n, "./"))]

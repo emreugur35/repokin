@@ -32,6 +32,7 @@ const (
 type cached struct {
 	scan.File
 	doc *x.File
+	weights
 }
 
 // texts holds files that were quoted lately.
@@ -195,7 +196,7 @@ func (ix *Index) refresh() (int, error) {
 	changed := 0
 	for _, c := range parsed {
 		next[c.Path] = c // also when it has no text, or it would be read again every time
-		if old, ok := ix.files[c.Path]; !ok || old != c {
+		if old, ok := ix.files[c.Path]; !ok || old.File != c.File || old.doc != c.doc {
 			changed++
 		}
 	}
@@ -208,6 +209,7 @@ func (ix *Index) refresh() (int, error) {
 		ix.project, ix.roots, ix.env = project, roots, environment(ix.tree, project, roots)
 	}
 	ix.files, ix.head, ix.commits = next, head, commits
+	ix.built = false // if this fails, the next call starts again
 	ix.build()
 	ix.built = true
 	return changed, nil
@@ -243,9 +245,10 @@ func parse(r *scan.Reader, f scan.File) cached {
 		f.Mtime = 0 // no date fits, so the next refresh tries again
 	}
 	if err != nil || src == "" && f.Size > 0 {
-		return cached{f, nil}
+		return cached{File: f}
 	}
-	return cached{f, x.Parse(f.Path, src)}
+	doc := x.Parse(f.Path, src)
+	return cached{f, doc, weigh(doc)}
 }
 
 // limit keeps code before tests, and then the files closest to the top, when a
@@ -291,58 +294,23 @@ func (ix *Index) build() {
 	}
 	sort.Strings(paths) // same input, same answer
 	var code []*x.File
+	var names, titles []weights
 	ix.docFiles = nil
 	for _, p := range paths {
-		if d := ix.files[p].doc; d == nil {
+		if c := ix.files[p]; c.doc == nil {
 			continue
-		} else if d.Lang == "doc" {
-			ix.docFiles = append(ix.docFiles, d)
+		} else if c.doc.Lang == "doc" {
+			ix.docFiles, titles = append(ix.docFiles, c.doc), append(titles, c.weights)
 		} else {
-			code = append(code, d)
+			code, names = append(code, c.doc), append(names, c.weights)
 		}
 	}
 	changes := make([][]string, len(ix.commits))
 	for i, c := range ix.commits {
 		changes[i] = c.Files
 	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	ix.name, ix.full, ix.docs = newBM25(len(code)), newBM25(len(code)), newBM25(len(ix.docFiles))
-	wg.Add(2)
-	go func() { defer wg.Done(); ix.G = graph.Build(code, ix.env, changes) }()
-	go func() { defer wg.Done(); ix.addDocs() }()
-	for i, f := range code {
-		v := map[string]float64{}
-		words(v, baseName(f.Path), 4)
-		text.EachWord(path.Dir(f.Path), func(w string) {
-			if !dullDir[w] {
-				v[w] += 2
-			}
-		})
-		for _, s := range f.Syms {
-			words(v, s.Name, 2)
-		}
-		for w, tf := range v {
-			ix.name.add(i, w, tf)
-		}
-		ix.full.addText(i, v, f.Words)
-	}
-	ix.name.done()
-	ix.full.done()
-}
-
-// addDocs fills the index of the documents.
-func (ix *Index) addDocs() {
-	for i, f := range ix.docFiles {
-		v := map[string]float64{}
-		words(v, baseName(f.Path), 4)
-		words(v, f.Role, 4)
-		for _, h := range f.Headings {
-			words(v, h.Text, 1)
-		}
-		ix.docs.addText(i, v, f.Words)
-	}
-	ix.docs.done()
+	ix.G = graph.Build(code, ix.env, changes)
+	ix.name, ix.full, ix.docs = newBM25(names, false), newBM25(names, true), newBM25(titles, true)
 }
 
 func baseName(p string) string {
@@ -374,56 +342,99 @@ type posting struct {
 	tf  float64
 }
 
+// bm25 ranks files by the words in them. There is no table of all words, which
+// would have to follow every edit: the files know their words, and it takes about
+// 1 ms to ask 1,000 of them for the words of a question.
 type bm25 struct {
-	post map[string]*[]posting
-	size []float64
-	avg  float64
+	files   []weights
+	content bool // the content counts too, not only the names
+	avg     float64
+	post    map[string][]posting // of the words of the current question
 }
 
-func newBM25(n int) *bm25 { return &bm25{post: map[string]*[]posting{}, size: make([]float64, n)} }
+// weights is what one file adds to the ranking.
+type weights struct {
+	names      map[string]float64 // words of the path and of the symbols or headings
+	words      map[string]int     // words of the content
+	name, full float64            // sum of the weights, without and with the content
+}
 
-func (b *bm25) add(i int, w string, tf float64) {
-	l := b.post[w]
-	if l == nil {
-		l = new([]posting)
-		b.post[w] = l
+func newBM25(files []weights, content bool) *bm25 {
+	b := &bm25{files: files, content: content, post: map[string][]posting{}}
+	for i := range files {
+		b.avg += b.size(i)
 	}
-	*l = append(*l, posting{i, tf})
-	b.size[i] += math.Round(tf*1024) / 1024 // exact, so the order of the words does not matter
+	b.avg /= float64(max(1, len(files)))
+	return b
 }
 
-// addText adds the words of a text and those of its names, which weigh more.
-func (b *bm25) addText(i int, names map[string]float64, words map[string]int) {
-	for w, tf := range names {
-		if n := words[w]; n > 0 {
+// weigh prepares a file for the ranking.
+func weigh(f *x.File) weights {
+	v := map[string]float64{}
+	words(v, baseName(f.Path), 4)
+	if f.Lang == "doc" {
+		words(v, f.Role, 4)
+		for _, h := range f.Headings {
+			words(v, h.Text, 1)
+		}
+	} else {
+		text.EachWord(path.Dir(f.Path), func(w string) {
+			if !dullDir[w] {
+				v[w] += 2
+			}
+		})
+		for _, s := range f.Syms {
+			words(v, s.Name, 2)
+		}
+	}
+	all := weights{names: v, words: f.Words}
+	sum := func(s *float64, tf float64) { *s += math.Round(tf*1024) / 1024 } // exact, so the order of the map does not matter
+	for w, tf := range v {
+		sum(&all.name, tf)
+		sum(&all.full, all.of(w, true))
+	}
+	for w := range f.Words {
+		if v[w] == 0 {
+			sum(&all.full, all.of(w, true))
+		}
+	}
+	return all
+}
+
+// of returns the weight of a word in the file, 0 when it is not there.
+func (f *weights) of(w string, content bool) float64 {
+	tf := f.names[w]
+	if content {
+		if n := f.words[w]; n > 0 {
 			tf += 1 + math.Log(float64(n))
 		}
-		b.add(i, w, tf)
 	}
-	for w, n := range words {
-		if names[w] == 0 {
-			b.add(i, w, 1+math.Log(float64(n)))
-		}
+	return tf
+}
+
+func (b *bm25) size(i int) float64 {
+	if b.content {
+		return b.files[i].full
 	}
+	return b.files[i].name
 }
 
 // with returns the files that hold a word.
 func (b *bm25) with(w string) []posting {
-	if l := b.post[w]; l != nil {
-		return *l
+	l, ok := b.post[w]
+	if !ok {
+		for i := range b.files {
+			if tf := b.files[i].of(w, b.content); tf > 0 {
+				l = append(l, posting{i, tf})
+			}
+		}
+		b.post[w] = l
 	}
-	return nil
-}
-
-func (b *bm25) done() {
-	for _, s := range b.size {
-		b.avg += s
-	}
-	b.avg /= float64(max(1, len(b.size)))
+	return l
 }
 
 func (b *bm25) idf(w string) float64 {
-	n, df := float64(len(b.size)), float64(len(b.with(w)))
+	n, df := float64(len(b.files)), float64(len(b.with(w)))
 	return math.Log(1 + (n-df+.5)/(df+.5))
 }
 
@@ -440,7 +451,7 @@ func (b *bm25) score(q []string) map[int]float64 {
 	for _, w := range q {
 		idf := b.idf(w)
 		for _, p := range b.with(w) {
-			s[p.doc] += idf * p.tf * (k1 + 1) / (p.tf + k1*(1-bLength+bLength*b.size[p.doc]/b.avg))
+			s[p.doc] += idf * p.tf * (k1 + 1) / (p.tf + k1*(1-bLength+bLength*b.size(p.doc)/b.avg))
 			top = max(top, s[p.doc])
 		}
 	}
@@ -476,6 +487,9 @@ func ranked(s map[int]float64) []Hit {
 func (ix *Index) Search(phrases []string) []Hit {
 	q := text.Query(phrases)
 	s := map[int]float64{}
+	for _, b := range [...]*bm25{ix.name, ix.full, ix.docs} {
+		clear(b.post)
+	}
 	for k, b := range [...]*bm25{ix.name, ix.full} {
 		w := nameOnly
 		if k == 1 {
