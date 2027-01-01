@@ -45,7 +45,7 @@ of the Go standard library. It takes from a file:
 - headings of documents: Markdown, reStructuredText and manual pages such as `tar.1`
 - lists of string values and whole numbers, because both often exist in two places without any import
 
-Patterns keep repokin a single static program that starts in a fraction of a second for more than 20
+Patterns keep repokin a single program that starts in a fraction of a second for more than 20
 languages. The price: unusual syntax can lose a symbol or a link. Broken code never stops the index. If
 a file makes the extractor fail, its words still count, and `repokin check` names the file.
 
