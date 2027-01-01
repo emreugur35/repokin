@@ -24,7 +24,8 @@ bin/repokin eval -C ~/some/repo -history               # search quality before a
 - Same question, same answer: do not let map order reach the output, and do not sum floats over a map.
 - Read project files for the index only through `scan.Tree` or its `Reader`, and call git only through
   `scan.git`. They keep reads inside the project and switch off settings that could start programs.
-- Every text that leaves the program goes through `text.Mask` or `text.MaskCode`.
+- Every text that leaves the program goes through `text.Mask`, `text.MaskCode` or, for config files,
+  `text.MaskLine`.
 - An answer stays at or below 20,480 bytes and is sent in parts of at most 8,000 bytes (`answer` in
   `internal/mcpserver/server.go`). VS Code hides longer answers and longer parts from the model.
 - Tool names, descriptions and parameters are sent with every request: keep them short
@@ -33,7 +34,7 @@ bin/repokin eval -C ~/some/repo -history               # search quality before a
 
 ## Changing the ranking
 
-The constants in `internal/index/index.go`, `answer.go` and `excerpt.go` were chosen on many repositories
+The constants in `internal/index` (`index.go`, `parts.go`, `docs.go`, `conf.go`) were chosen on many repositories
 at once. Before you change one, run `eval -history` on at least five repositories in different languages.
 A difference below 0.02 in R@10 is noise. Improving one repository usually costs another.
 

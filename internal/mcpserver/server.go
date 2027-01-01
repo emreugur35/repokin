@@ -139,7 +139,7 @@ func schema[In any]() *jsonschema.Schema {
 }
 
 type findIn struct {
-	Keywords flexList `json:"keywords" jsonschema:"3 to 10 search terms in English: names you expect in the code (functions, classes, files) and topic words; for a change also the exact option, constant or number that changes"`
+	Keywords flexList `json:"keywords" jsonschema:"3 to 10 search terms in English: names you expect in the code (functions, classes, files) and topic words; for a change also the exact option, constant or number that changes; a text from the screen word for word in its own language"`
 	Budget   flexInt  `json:"budget,omitempty" jsonschema:"tokens, default 4500; 1000 gives the file list only"`
 }
 

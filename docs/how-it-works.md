@@ -25,8 +25,8 @@ that is git itself. [algorithms.md](algorithms.md) explains why there is no inde
 Three kinds of files are read: code, documents (`.md`, `.rst`, `.txt` below `docs`), and config files:
 workflows, build files, settings, `.env.example`, table definitions, translations. Of config files, repokin
 leaves out what no person wrote or nobody asks about: lock files, fixtures, snapshots, files above 130 kB
-(except YAML), rows of tables, more than 12 files of one type in one folder, JSON that is a list, and all but one language of a
-translation.
+(except YAML), rows of tables, more than 12 files of one type in one folder, JSON that is a list, and all
+but one language of a translation.
 
 ## 2. Parsed files
 
@@ -63,8 +63,11 @@ Three more links need no import:
 1. BM25 over the content and the symbol names of each file, plus BM25 over path and symbol names alone.
 2. The score is multiplied by the share of the search words that the file holds, weighted by how rare
    they are. A file with all words beats a file with one word many times.
-3. A keyword that is exactly the name of a symbol gives a fixed bonus.
-4. The ten best files pass a part of their score to the files they are linked to.
+3. Search words in the name of the file or of its folder add up to half of the best score. Examples,
+   benchmarks, fixtures and code for old versions keep 70% of their score.
+4. A keyword that is exactly the name of a symbol gives a fixed bonus, and so does a text of the
+   interface that the file shows.
+5. The ten best files pass a small part of their score to the files they are linked to.
 
 There are no embeddings. They would need a model or a service, and the agent already knows likely names
 and can send them as keywords.
@@ -84,6 +87,10 @@ and can send them as keywords.
   match follow in one folded line, so that they can be found but cost little.
 - **Every line** with an exact option or constant, when few files hold it. For a number only the lines
   close to the topic.
+- **Texts of the interface.** Code names a text by a key, so a search for the text finds no code. A
+  keyword of two or more words is also looked up in the translation files of all languages. The answer
+  then names the key and the lines of code that use it: "Sepetiniz boş" leads to `cart.empty` and from
+  there to the component that shows it. Files above 400 kB and keys that many files share are left out.
 - **Quoted text** of the best parts with line numbers, masked for secrets. The best document comes first.
   How much of it depends on its kind: one that names three or more code files of the project explains the
   code, and is quoted in full or with its opening and its best sections. Any other is a manual for users:
@@ -110,7 +117,7 @@ same with every single part above 8,192 characters, so a long answer is sent as 
 | `internal/scan` | file list, git calls, safe reading |
 | `internal/extract` | symbols, references and words of one file |
 | `internal/graph` | links between files |
-| `internal/index` | cache, ranking and answers; `conf.go` holds the config files |
+| `internal/index` | cache, ranking and answers; `parts.go` rates the ranges, `docs.go`, `conf.go` and `uitext.go` hold documents, config files and texts of the interface |
 | `internal/mcpserver` | the three MCP tools |
 | `internal/setup` | `init` and `doctor` |
 | `internal/text` | word splitting, token count, masking |

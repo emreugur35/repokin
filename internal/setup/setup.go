@@ -39,7 +39,7 @@ func section(name string) string {
 	return begin + `
 ## Finding code (first step)
 
-Before any grep, glob or file read, call the MCP tool ` + "`" + tool(name) + "`" + ` once with 3-10 English search terms: names you expect in the code and topic words. For a change, add the exact option, constant or number that changes.
+Before any grep, glob or file read, call the MCP tool ` + "`" + tool(name) + "`" + ` once with 3-10 English search terms: names you expect in the code and topic words. For a change, add the exact option, constant or number that changes. For a text on the screen, add it word for word in its own language.
 It returns the files, line ranges and exact current text for the topic. Answer from that text when it is enough.
 Otherwise open only listed ranges it did not show, and use grep for what is missing.
 For a review or a security question use the answer only as a list of places and read those files in full.

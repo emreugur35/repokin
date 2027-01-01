@@ -11,7 +11,26 @@ repokin check -v               # links, unresolved references, times
 
 ## With a model
 
-@E2E@
+A 30B-class open-weight model on vLLM, driven by the Copilot runtime of VS Code without its shell tool.
+112 questions about eight public repositories that were not used to choose anything: axum, fzf, httpx,
+javalin, koel, phoenix, svelte.dev and tmux. Every question ran once without repokin, once with the
+version of December 2026 and twice with the current one.
+
+| Mean of 112 questions | Without | December 2026 | Now |
+| --- | --- | --- | --- |
+| Input tokens, all requests of a question | 51,852 | 46,524 | 39,397 |
+| Requests | 5.1 | 4.3 | 3.9 |
+| Expected files named in the answer | 97% | 97% | 98% |
+| Expected places named in the answer | 87% | 93% | 94% |
+| Questions with every expected place named | 68% | 82% | 82% |
+
+- The two runs of the current version had 38,127 and 40,666 input tokens, and 85% and 79% of the
+  questions with every place. The versions differed a little, but with the same keywords they showed
+  equally many expected places in 95% of the calls. So most of this is chance, and a difference of five
+  points means nothing.
+- Since December the same questions need 15% fewer tokens. The answers of the model did not get better.
+- "Where is it" gains the most: 44,043 tokens without repokin, 31,110 with it. "What has to change" gains
+  the least: 51,938 and 43,906.
 
 An older test, December 2026, with a private Laravel and React project of about 650 code files. Six
 questions, 30 runs without repokin and 54 with it:
@@ -24,7 +43,7 @@ questions, 30 runs without repokin and 54 with it:
 | Expected files named in the answer | 77% | 84% | |
 | Expected facts in the answer | 98% | 98% | |
 
-- The gain is largest for "what must change together": 84,816 tokens became 44,474.
+- Here the gain was largest for "what must change together": 84,816 tokens became 44,474.
 - A question that one grep answers gains nothing: 30,811 tokens became 30,526.
 - Single runs differ by a factor of three or more, and the mean of 24 runs of nearly the same program was
   35,402 one time and 44,918 another time. Compare two versions only with many runs in alternating order.
@@ -52,6 +71,19 @@ once, at the end.
 workflows and `package.json`, many short quotes of the best stretches in place of a few long ones, a better
 choice of documents, and links that were missing. Questions of the kind "how does it work" remain the
 hardest: 43% of their places are quoted.
+
+### Texts of the interface
+
+300 texts from the translation files of six projects, each as the only keyword. Expected are the lines of
+code that use the key of this text.
+
+| A line that uses the key is shown | Before | Now |
+| --- | --- | --- |
+| 180 English texts | 48% | 89% |
+| 120 Turkish texts | 2% | 97% |
+
+"Before" is the version of this month without this step. In one of the six projects nothing changed: its
+translation files are larger than 400 kB, which repokin does not read.
 
 ## Finding files
 

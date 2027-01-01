@@ -7,7 +7,7 @@ which ones we took.
 **The short answer:** an index over the text of the code is up to 1,000 times faster than reading the
 lines, and repokin does not have one. Looking up one name took half a millisecond without it, while a
 question took 29 ms. Most of that was git, hiding secrets and copying lines, so we worked on those. Now it
-takes 14 ms.
+takes 15 ms.
 
 ## The test
 
@@ -172,6 +172,6 @@ one changed file in trpc, which has 1,346 code files.
 | Mask only lines that speak of a credential | 14.0 | 48 | 23 |
 | Own search instead of `git grep`, and the check before a line is copied | 14.2 | 50 | 23 |
 | Scores in an array instead of a map | 13.6 | 50 | 23 |
-| Better answers, which cost a little again | 14.2 | 54 | 24 |
+| Better answers and the texts of the interface, which cost a little again | 14.7 | 54 | 24 |
 
-Of the 14 ms, 10 are spent on asking git for changes. Nothing on this page can make that part faster.
+Of the 15 ms, 10 are spent on asking git for changes. Nothing on this page can make that part faster.

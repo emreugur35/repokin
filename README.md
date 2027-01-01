@@ -11,18 +11,17 @@ replace a language server.
 
 ## What it changes
 
-Six questions about a private Laravel and React project (about 650 code files), asked to a 30B-class
-model on a local server, with and without repokin:
+112 questions about eight public repositories, asked to a 30B-class model on a local server, with and
+without repokin:
 
 | Per question | Without | With |
 | --- | --- | --- |
-| Input tokens | 68,148 | 40,999 |
-| Requests | 5.5 | 3.6 |
-| Time | 23.6 s | 17.1 s |
-| Expected files named in the answer | 77% | 84% |
+| Input tokens | 51,852 | 39,397 |
+| Requests | 5.1 | 3.9 |
+| Questions with every expected place in the answer | 68% | 82% |
 
-This is one project and one model. [docs/measurements.md](docs/measurements.md) has the details, the
-public repositories, and the cases where repokin does not help. You can measure your own repository
+This is one model and one agent. [docs/measurements.md](docs/measurements.md) has the details, other
+tests, and the cases where repokin does not help. You can measure your own repository
 with `repokin eval -history`.
 
 ## Quick start
@@ -50,25 +49,30 @@ Three read-only MCP tools with plain-text answers:
 | `related(file, symbol?, budget?)` | What depends on this file, or which lines name this symbol? | 700 or 1,500 tokens |
 | `outline(file, budget?)` | Which parts does this file have? | 900 tokens |
 
-Shortened answer for `"session cookie" signature "secret key"` in [flask](https://github.com/pallets/flask):
+Shortened answer for `"trusted proxies" ClientIP "X-Forwarded-For"` in [gin](https://github.com/gin-gonic/gin):
 
 ```
-src/flask/sessions.py  lines 284-301, NullSession 83-97, open_session 323-335, SecureCookieSession 57-80
-src/flask/ctx.py  copy_current_request_context 154-206, _get_session 381-393  uses open_session :388, :438
+doc: docs/doc.md  Don't trust all proxies 2598-2617
+context.go  ClientIP 1000-1034, trustedProxy 1037-1048, Scheme 1080-1107  uses validateHeader :1024
+gin.go  SetTrustedProxies 537-540, Engine 196-208 (inside 132-238), validateHeader 568-587, New 251-283
 ...
-weaker matches: examples/tutorial/flaskr/{__init__,auth}.py src/flask/{cli,templating,logging}.py
-tests: tests/test_reqctx.py, tests/test_basic.py, tests/test_config.py
+tests: {context_test,gin_test,gin_integration_test}.go
 
-== src/flask/sessions.py 284-301
-284 class SecureCookieSessionInterface(SessionInterface):
-285     """The default session interface that stores sessions in signed cookies
+== every line with "ClientIP": 6 in 2 code files, 44 in tests
+context.go
+  995 // ClientIP implements one best effort algorithm to return the real client IP.
 ...
-291     salt = "cookie-session"
+== context.go 1036-1048 trustedProxy
+1036 // trustedProxy reports whether the direct peer is a trusted proxy.
+...
 ```
 
 The answer names the files first and then quotes the best parts with line numbers. An agent sends its
 whole context again with every request, so an answer that saves one round of opening files is cheaper
 than a short one. A `budget` of 1000 gives the list alone.
+
+A keyword can also be a text from the screen, in any language that the project is translated to. The answer
+then names its key and the code that shows it.
 
 When a keyword is an exact option or constant that few files hold, the answer also lists every line with
 it. For a number it lists the lines that are close to the topic.
@@ -93,8 +97,8 @@ values in two languages are linked in every language. `repokin check` prints how
 - Up to 6,000 code files, 1,500 documents and 1,000 config files. Beyond that tests are left out first,
   then the deepest files. Files above 400 kB, submodules and other repositories inside of a repository
   are not read. The answer says when one of these is the case. For a submodule, start repokin inside it.
-- Config files that are data are left out without a note: lock files, fixtures, files above 130 kB, and
-  all but one language of a translation.
+- Config files that are data are left out without a note: lock files, fixtures, files above 130 kB (except
+  YAML), and all but one language of a translation.
 - For a review or a security question use the answer as a list of places and read those files in full.
 
 ## Commands
@@ -116,4 +120,5 @@ repokin eval cases.json                         # search quality on your own que
 - [docs/local-models.md](docs/local-models.md): less fixed load and a warm prefix cache for small local models
 - [docs/how-it-works.md](docs/how-it-works.md): index, links, ranking and the shape of an answer
 - [docs/measurements.md](docs/measurements.md): numbers, methods and what was tried and left out
+- [docs/algorithms.md](docs/algorithms.md): about 150 ways to search text, ranked by speed
 - [docs/security.md](docs/security.md): what repokin reads, never reads, and masks
