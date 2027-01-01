@@ -66,8 +66,9 @@ and can send them as keywords.
 - **Every line** with an exact option or constant, when few files hold it. For a number only the lines
   close to the topic.
 - **Quoted text** of the best parts with line numbers, masked for secrets. The document about the topic
-  comes first when there is one. Below a quoted function, one line names the constants and helpers of
-  the same file that it uses.
+  comes first when there is one. A Markdown file in the root counts too when it holds at least half of
+  the question, except README, AGENTS, CLAUDE, CHANGELOG and the like. Below a quoted function, one
+  line names the constants and helpers of the same file that it uses.
 
 The size is counted in tokens at 3.5 bytes each. An answer never exceeds 20,480 bytes, because VS Code
 moves larger tool results to a file and shows the model only the start.

@@ -3,6 +3,7 @@ package index
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -87,7 +88,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		if n == 2 || d.Score < .6 {
 			break
 		}
-		if !strings.Contains(f.Path, "/") { // README, AGENTS and the like are known to the agent
+		if common.MatchString(f.Path) || !strings.Contains(f.Path, "/") && ix.share(d.I, q) < rootShare {
 			continue
 		}
 		p.line("doc: " + f.Path + note(f.Role, 60))
@@ -242,6 +243,27 @@ type part struct {
 	name     string // symbol name, empty for a plain range
 	from, to int    // first and last line, counted from 1
 	v        float64
+}
+
+// common matches the documents in the root that say little about the code, or
+// that the agent has read already. ARCHITECTURE.md and WEBHOOKS.md are not among them.
+var common = regexp.MustCompile(`(?i)^(?:readme|agents?|claude|gemini|changelog|changes|history|news|releases?(?:[_-]notes)?|licen[sc]e|notice|authors|contributors|maintainers|contributing|code[_-]of[_-]conduct|security|support)(?:[._-][a-z]{2}(?:[_-][a-z]{2,4})?)?\.mdx?$`) // also README.zh-CN.md
+
+// rootShare is the part of the question that a document in the root must hold. A
+// guide there is often the only document, and would be quoted for every question.
+const rootShare = .5
+
+// share says how much of the question a document holds, weighted by how rare the
+// words are in the code.
+func (ix *Index) share(doc int, q []string) float64 {
+	has, all := 0., 1e-9
+	for _, w := range q {
+		v := ix.full.idf(w)
+		if all += v; ix.docs.has(w, doc) {
+			has += v
+		}
+	}
+	return has / all
 }
 
 // preferLinked moves documents up that name the best code files, since several

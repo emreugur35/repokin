@@ -307,3 +307,24 @@ func TestNamedFunctionComesFirst(t *testing.T) {
 		wants(t, find(t, ix, "near fixed word", k), "near.go  onLines 33-35, ", "== near.go 33-35 onLines")
 	}
 }
+
+// WEBHOOKS.md in the root is a document like those in docs/, but README and CHANGELOG are not.
+func TestDocumentsInTheRoot(t *testing.T) {
+	body := "\n\nEvery webhook has a signature header. The receiver must verify the signature.\n"
+	ix := project(t, map[string]string{"WEBHOOKS.md": "# Webhook events" + body, "README.md": "# Webhook signature" + body, "README.tr.md": "# Webhook signature" + body,
+		"CHANGELOG.md": "# Webhook signature" + body, "hook.go": "package hook\n\nfunc verifySignature(webhook string) bool {\n\treturn webhook != \"\"\n}\n",
+		"port.go": "package hook\n\nfunc loadHarbor(tide, crane, berth string) {}\n"})
+	s := find(t, ix, "webhook signature", "verify")
+	wants(t, s, "doc: WEBHOOKS.md", "== WEBHOOKS.md 1-")
+	if strings.Contains(s, "README") || strings.Contains(s, "CHANGELOG") {
+		t.Errorf("%s", s)
+	}
+	if s := find(t, ix, "harbor tide crane berth webhook"); strings.Contains(s, "WEBHOOKS.md") { // one word of five
+		t.Errorf("%s", s)
+	}
+	for p, want := range map[string]bool{"README.md": true, "README.zh-CN.md": true, "readme.mdx": true, "AGENTS.md": true, "CODE_OF_CONDUCT.md": true, "ARCHITECTURE.md": false, "API_CHANGES.md": false, "SECURITY_MODEL_V2.md": false, "README_CN.md": true, "RELEASE-NOTES.md": true, "RELEASE-CHECKLIST.md": false, "docs/README.md": false} {
+		if common.MatchString(p) != want {
+			t.Errorf("%s: %v", p, !want)
+		}
+	}
+}
