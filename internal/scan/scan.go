@@ -61,6 +61,7 @@ const (
 	other kind = iota + 1
 	wanted
 	defines // the project file of a language, such as go.mod
+	loose   // not indexed, but an answer may say that it holds a word
 )
 
 func kindOf(p string) kind {
@@ -69,6 +70,8 @@ func kindOf(p string) kind {
 		return defines
 	case Wanted(p):
 		return wanted
+	case visible(p) && !Secret(p) && !skipDir.MatchString(p) && !bundle.MatchString(path.Base(p)):
+		return loose
 	}
 	return other
 }
@@ -165,13 +168,11 @@ func program() string {
 // git runs a read-only git command in dir. It never takes the optional locks, so
 // it cannot collide with the user's own git commands, and it switches off the
 // settings with which a repository could start a program.
-func git(dir string, args ...string) ([]byte, error) { return gitFor(30*time.Second, dir, args...) }
-
-func gitFor(limit time.Duration, dir string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+func git(dir string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c := exec.CommandContext(ctx, program(), append([]string{"-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
-		"-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "color.grep=false", "-c", "safe.bareRepository=explicit"}, args...)...)
+		"-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "safe.bareRepository=explicit"}, args...)...)
 	c.Dir, c.Env, c.WaitDelay = dir, environ(), time.Second
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
@@ -281,6 +282,7 @@ type Listing struct {
 	Files   []File
 	Project []File   // files that define import names
 	Repos   []string // git repositories inside the tree, "" for the root itself
+	Loose   []string // other files that may be named, without bundles and other people's code
 	Large   []string // files that would be indexed if they were smaller
 	Closed  []string // repositories inside of a repository, and those that git cannot read
 	Partial bool     // the folder has more entries than are looked at
@@ -370,8 +372,11 @@ func (t *Tree) list() (Listing, error) {
 		if k == 0 {
 			k = kindOf(p)
 		}
-		if kinds[p] = k; k != other {
+		switch kinds[p] = k; k {
+		case wanted, defines:
 			keep = append(keep, p)
+		case loose:
+			l.Loose = append(l.Loose, p)
 		}
 	}
 	t.kind = kinds
@@ -453,33 +458,6 @@ func (t *Tree) walk(l *Listing) []string {
 
 func project(p string) bool { return projectFile.MatchString(p) && !skipDir.MatchString(p) }
 
-// Grep lists files that name a word and are not indexed: data and text files,
-// generated code and code that is too large. Bundles and folders of other people's
-// code are left out. It reports false when the search did not finish.
-func (t *Tree) Grep(repos []string, word string, fold bool, indexed func(string) bool) ([]string, bool) {
-	args := []string{"grep", "-z", "-I", "-l", "-w", "-F", "--untracked", "--no-recurse-submodules", "--no-textconv"}
-	if fold {
-		args = append(args, "-i")
-	}
-	var files []string
-	ok := len(repos) > 0
-	for _, r := range repos {
-		out, err := gitFor(400*time.Millisecond, filepath.Join(t.Root, filepath.FromSlash(r)), append(args, "-e", word)...)
-		var code *exec.ExitError
-		if err != nil && !(errors.As(err, &code) && code.ExitCode() == 1) { // 1 says that nothing was found
-			ok = false
-			continue
-		}
-		for _, p := range strings.Split(string(out), "\x00") {
-			full := path.Join(r, p)
-			if p != "" && visible(p) && !indexed(full) && !Secret(p) && !skipDir.MatchString(p) && !bundle.MatchString(path.Base(p)) {
-				files = append(files, full)
-			}
-		}
-	}
-	return files, ok
-}
-
 var tplDir = regexp.MustCompile(`(?:^|/)(?:templates?|views|layouts|partials|_includes|_layouts)/`)
 var skipDir = regexp.MustCompile(`(?:^|/)(?:vendor|node_modules|bower_components|dist|\.next|\.nuxt|\.svelte-kit|coverage|__pycache__|\.venv|venv|target|third_party)/|^public/(?:build|assets|plugins|css|js|fonts|vendor)/|(?:^|/)wp-(?:admin|includes)/`)
 var bundle = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|^_ide_helper|^CHANGELOG`)
@@ -545,16 +523,9 @@ func (r *Reader) Close() {
 }
 
 func (r *Reader) Read(p string) (string, error) {
-	in, name := path.Split(p)
-	if r.dir == nil || r.in != in {
-		r.Close()
-		if r.dir, r.in = r.t.dir.Load(), in; in != "" {
-			var err error
-			if r.dir, err = r.dir.OpenRoot(filepath.FromSlash(strings.TrimSuffix(in, "/"))); err != nil {
-				r.dir = nil
-				return "", err
-			}
-		}
+	name, err := r.enter(p)
+	if err != nil {
+		return "", err
 	}
 	st, err := r.dir.Lstat(name)
 	if err != nil {

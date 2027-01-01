@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 
 	x "repokin/internal/extract"
+	"repokin/internal/scan"
 	"repokin/internal/text"
 )
 
@@ -352,9 +352,7 @@ func whole(s string, a, b int) bool {
 	return !wordChar(before) && !wordChar(after)
 }
 
-// wordChar reports whether a name goes on with this character. Quotation marks
-// and dashes from a text editor are none.
-func wordChar(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
+func wordChar(c rune) bool { return scan.WordChar(c) }
 
 // imports reports whether a line only brings a name into a file.
 func imports(l string) bool {
@@ -471,10 +469,10 @@ func (ix *Index) outside(word string, fold bool) func() string {
 	finished := false
 	var wg sync.WaitGroup
 	wg.Add(1)
-	repos, known := ix.list.Repos, ix.files // the search may outlive this call, and these are never changed in place
+	rest, partial := ix.rest(), ix.list.Partial // the search may outlive this call
 	go func() {
 		defer wg.Done()
-		files, finished = ix.tree.Grep(repos, word, fold, func(p string) bool { return known[p].doc != nil })
+		files, finished = ix.tree.Search(rest, word, fold)
 	}()
 	return func() string {
 		wg.Wait()
@@ -482,7 +480,7 @@ func (ix *Index) outside(word string, fold bool) func() string {
 			files[i] = text.Mask(f)
 		}
 		switch {
-		case !finished:
+		case !finished || partial:
 			return " Files that are not indexed, such as data and generated code, were not searched."
 		case len(files) > 6:
 			return fmt.Sprintf(" Also in %d files that are not indexed, such as %s.", len(files), strings.Join(files[:4], ", "))
@@ -491,6 +489,18 @@ func (ix *Index) outside(word string, fold bool) func() string {
 		}
 		return ""
 	}
+}
+
+// rest returns the files that are not indexed and may be named.
+func (ix *Index) rest() []string {
+	out := slices.Concat(ix.list.Loose, ix.list.Large)
+	for _, f := range slices.Concat(ix.list.Project, ix.list.Files) {
+		if ix.files[f.Path].doc == nil {
+			out = append(out, f.Path)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // wordBlock lists every line that names a symbol or an option.

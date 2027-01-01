@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -120,7 +121,6 @@ gpgsig -----BEGIN PGP SIGNATURE-----\
 	if h := tr.History([]string{""}, 10, 10); len(h) != 1 {
 		t.Errorf("history %v", h)
 	}
-	tr.Grep([]string{""}, "package", true, func(string) bool { return false })
 	if _, err := os.Stat(mark); err == nil {
 		t.Error("a program named by the repository was started")
 	}
@@ -305,26 +305,59 @@ func TestLargeFilesAreNamed(t *testing.T) {
 	}
 }
 
-// A search that failed must not look like one that found nothing.
-func TestGrepReportsFailure(t *testing.T) {
+func TestSearch(t *testing.T) {
+	defer func(d time.Duration) { searchTime = d }(searchTime)
+	searchTime = time.Minute
 	dir := repoWith(t, "a.go")
+	long := strings.Repeat("x", 65<<10)
+	for p, s := range map[string]string{"ignored.yml": "maxRetries: 3", ".gitignore": "*.yml", "new.toml": "a\nb=maxretries", "part.toml": "maxRetriesAll _maxRetries",
+		"word.toml": "émaxRetries maxRetriesé", "data.bin": "\x00 maxRetries", ".env": "maxRetries=1", "vendor/a.toml": "maxRetries", "edge.toml": "maxRetries"} {
+		put(t, dir, p, s)
+	}
+	for i := range 40 { // the word and what stands beside it, around the end of the first piece
+		put(t, dir, fmt.Sprintf("cut/%02d.toml", i), long[:64<<10-30+i]+" maxRetries "+long)
+		put(t, dir, fmt.Sprintf("not/%02d.toml", i), long[:64<<10-30+i]+"émaxRetries maxRetriesé "+long)
+	}
+	gitIn(t, dir, "add", "-f", "ignored.yml") // "git grep --untracked" would miss it
+	if err := os.Symlink(filepath.Join(dir, "edge.toml"), filepath.Join(dir, "link.toml")); err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
 	tr := open(t, dir)
-	none := func(string) bool { return false }
-	if f, ok := tr.Grep([]string{""}, "package", false, none); !ok || len(f) != 1 {
-		t.Errorf("%v %v", f, ok)
+	l, err := tr.List()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if f, ok := tr.Grep([]string{""}, "nothing", false, none); !ok || len(f) != 0 {
-		t.Errorf("%v %v", f, ok)
+	sort.Strings(l.Loose)
+	search := func(word string, fold bool) string {
+		f, ok := tr.Search(append(l.Loose, "gone.toml"), word, fold)
+		if !ok {
+			t.Errorf("%s: not finished", word)
+		}
+		cut := 0
+		f = slices.DeleteFunc(f, func(p string) bool {
+			if strings.HasPrefix(p, "cut/") {
+				cut++
+				return true
+			}
+			return false
+		})
+		return fmt.Sprint(cut, f)
 	}
-	for _, k := range []string{"color.ui", "color.grep"} {
-		gitIn(t, dir, "config", k, "always")
-		if f, ok := tr.Grep([]string{""}, "package", false, none); !ok || len(f) != 1 || f[0] != "a.go" {
-			t.Errorf("%s: %q %v", k, f, ok)
+	for _, c := range []struct {
+		word, want string
+		fold       bool
+	}{{"maxRetries", "40 [edge.toml ignored.yml]", false}, {"maxRetries", "40 [edge.toml ignored.yml new.toml]", true}, {"nothing", "0 []", false}, {"", "0 []", false}, {long + long, "0 []", false}} {
+		if got := search(c.word, c.fold); got != c.want {
+			t.Errorf("%.20q %v: %s, want %s", c.word, c.fold, got, c.want)
 		}
 	}
-	gitIn(t, dir, "config", "grep.threads", "many")
-	if _, ok := tr.Grep([]string{""}, "package", false, none); ok {
-		t.Error("a failed search counts as finished")
+	if runtime.GOOS != "windows" && os.Getuid() != 0 { // a search that failed must not look like one that found nothing
+		if err := os.Chmod(filepath.Join(dir, "edge.toml"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := tr.Search(l.Loose, "maxRetries", false); ok {
+			t.Error("a file that cannot be read counts as searched")
+		}
 	}
 }
 

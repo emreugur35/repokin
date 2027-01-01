@@ -13,8 +13,8 @@ what can be in them.
 - Never your home folder as a whole, also when it is a git repository.
 - Never another folder that the git settings of the project point to.
 
-A question about an exact option also runs `git grep` over the other text files of the repository, and
-the answer names such a file without its text.
+A question about an exact name or option also searches the other text files of the repository, and the
+answer names such a file without its text.
 
 It writes nothing, except when you run `repokin init -write`, which changes `.mcp.json` and `AGENTS.md`
 or `CLAUDE.md` in the project. A link that leads out of the project is not followed there either.
