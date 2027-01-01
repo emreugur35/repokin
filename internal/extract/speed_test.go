@@ -17,7 +17,7 @@ func TestLargeBrokenFiles(t *testing.T) {
 		"calls": "Route::get('/a', [A::class, 'b'])\n", "groups": "Route::prefix('a')->group(function () {\n", "braces": "{a,b}/", "regex": "=/a[\n", "imports": "import a\n", "words": "a.b/c ",
 		"indents": "  \n", "defs": "def a\n", "classes": "class A {\n", "attributes": "@a(\n", "quotes3": "\"\"\"\n", "chars": "'\\", "generics": "A<", "types": "A a ", "chain": "a::", "uses": "use a::{", "stars": "a* ", "parens": "a(", "numbers": "1, ", "lists": "[\"a\", ", "consts": "A_B = 1\n", "at": "@", "php classes": "class A\n", "php functions": "function a(\n", "php constants": "const A =\n", "open regex": "=/[", "regex in call": "(/[a", "hash": "#[a]\n", "spaces": "a                ",
 		"alias lists": "alias A.{\n", "branches": "#if\n#el\n{\n", "nested branches": "#if A\n#else\nif (x) {\n", "macros": "class A_B C ", "tuples": "public (a, b) ", "methods": "  a(\n", "rescues": "def a\nrescue\n", "module names": "__MODULE__\n",
-		"heredoc heads": "a <<A\n", "ruby constants": "  A = [\n", "conflicts": "\n<<<<<<< a\n=======\n>>>>>>> b\n", "broken declarations": "func a(\n",
+		"namespaces": "namespace a {\n", "open values": "let a=(\n", "open fields": "a.b=<T,\n", "chains": "a.b = ", "heredoc heads": "a <<A\n", "ruby constants": "  A = [\n", "conflicts": "\n<<<<<<< a\n=======\n>>>>>>> b\n", "broken declarations": "func a(\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

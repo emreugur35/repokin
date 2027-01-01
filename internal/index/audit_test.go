@@ -63,7 +63,7 @@ func TestSameAnswerEveryTime(t *testing.T) {
 // Inner functions of a component are found with four spaces as with two.
 func TestInnerFunctions(t *testing.T) {
 	for _, in := range []string{"  ", "    ", "\t"} {
-		src := strings.ReplaceAll("export default function Page() {\n>const save = async () => {\n>>send();\n>};\n>function close() {\n>>hide();\n>}\n>return <p>x</p>;\n}\n", ">", in)
+		src := strings.ReplaceAll("export default function Page() {\n~const save = async () => {\n~~send();\n~};\n~function close() {\n~~hide();\n~}\n~return <p>x</p>;\n}\n", "~", in)
 		r := repo{t, t.TempDir()}
 		r.git("init", "-q")
 		r.write("src/Page.tsx", src)

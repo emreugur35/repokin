@@ -17,7 +17,7 @@ func blank(src string, php bool) (code, bare string) {
 		}
 	}
 	n := len(src)
-	type tpl struct{ depth int }
+	type tpl struct{ depth, from int }
 	var stack []tpl   // open template literals with an active ${ }
 	i, failed := 0, 0 // characters read in search of the end of a regex that has none
 	if php {
@@ -36,8 +36,7 @@ func blank(src string, php bool) (code, bare string) {
 				return i + 1
 			case '$':
 				if i+1 < n && src[i+1] == '{' {
-					stack = append(stack, tpl{0})
-					wipe(b, i, i+2)
+					stack = append(stack, tpl{0, i})
 					return i + 2
 				}
 			}
@@ -104,7 +103,7 @@ func blank(src string, php bool) (code, bare string) {
 		case !php && ch == '/' && failed <= 4*n && regexCanStart(src, i, prev):
 			j, ok := regexEnd(src, i)
 			if ok {
-				wipe(b, i, j)
+				wipe(b, i+1, j-1)
 				i = j
 				prev = '/'
 				continue
@@ -115,8 +114,9 @@ func blank(src string, php bool) (code, bare string) {
 		case !php && len(stack) > 0 && ch == '}':
 			t := &stack[len(stack)-1]
 			if t.depth == 0 {
-				stack = stack[:len(stack)-1]
-				wipe(b, i, i+1)
+				if stack = stack[:len(stack)-1]; len(stack) == 0 {
+					wipe(b, t.from, i+1) // text and code at the left edge are no statements
+				}
 				i = template(i + 1)
 				prev = '`'
 				continue
