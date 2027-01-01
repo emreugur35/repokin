@@ -37,11 +37,13 @@ type resolver struct {
 	goMeth   map[string][]int          // files that declare a method, by name
 	types    map[string]map[string]int // language, then type name; -1 when ambiguous
 	crates   map[string]string         // crate name to source folder
+	uses     map[int]map[string]string // Rust file, then the names it has from elsewhere, with their paths
+	targets  map[string]bool           // folders in which every file is a crate, such as tests
 	tpl      map[string]int            // template path without folder and extension
 }
 
 func newResolver(g *Graph, env Env, bySuffix map[string][]int) *resolver {
-	r := &resolver{g: g, env: env, bySuffix: bySuffix, goPkg: map[string]map[string]int{}, goDirs: map[string][]string{}, goMeth: map[string][]int{}, types: map[string]map[string]int{}, crates: map[string]string{}, tpl: map[string]int{}}
+	r := &resolver{g: g, env: env, bySuffix: bySuffix, goPkg: map[string]map[string]int{}, goDirs: map[string][]string{}, goMeth: map[string][]int{}, types: map[string]map[string]int{}, crates: map[string]string{}, uses: map[int]map[string]string{}, targets: map[string]bool{}, tpl: map[string]int{}}
 	for i, f := range g.Files {
 		switch f.Lang {
 		case "template":
@@ -65,7 +67,7 @@ func newResolver(g *Graph, env Env, bySuffix map[string][]int) *resolver {
 					if l := r.goMeth[s.Name]; len(l) == 0 || l[len(l)-1] != i {
 						r.goMeth[s.Name] = append(l, i)
 					}
-				} else if _, dup := m[s.Name]; !dup || !f.Test {
+				} else if g.owns(m, s.Name, s.Name, i) {
 					m[s.Name] = i
 				}
 			}
@@ -93,6 +95,9 @@ func newResolver(g *Graph, env Env, bySuffix map[string][]int) *resolver {
 		r.goDirs[d] = append(r.goDirs[d], k)
 	}
 	for _, c := range env.Crates {
+		for _, d := range [...]string{"tests", "examples", "benches", "src/bin"} {
+			r.targets[path.Join(c.Dir, d)] = true
+		}
 		for _, d := range [...]string{path.Join(c.Dir, "src"), c.Dir} {
 			_, lib := g.ByPath[path.Join(d, "lib.rs")]
 			if _, bin := g.ByPath[path.Join(d, "main.rs")]; lib || bin {
@@ -311,11 +316,11 @@ func (r *resolver) reexport(i int, name string, depth int) int {
 }
 
 // rust resolves "crate::a::B", "super::a", "other_crate::a" and "mod::a".
-func (r *resolver) rust(from, ref string) int {
+func (r *resolver) rust(from, ref string, depth int) int {
 	seg := strings.Split(ref, "::")
 	base := path.Base(from)
 	home := path.Dir(from) // folder that holds the child modules of this file
-	if base != "mod.rs" && base != "lib.rs" && base != "main.rs" {
+	if base != "mod.rs" && base != "lib.rs" && base != "main.rs" && !r.targets[home] {
 		home = path.Join(home, strings.TrimSuffix(base, ".rs"))
 	}
 	root := ""
@@ -325,6 +330,8 @@ func (r *resolver) rust(from, ref string) int {
 			if _, ok := r.g.ByPath[path.Join(d, "lib.rs")]; ok {
 				root = d
 			} else if _, ok := r.g.ByPath[path.Join(d, "main.rs")]; ok {
+				root = d
+			} else if r.targets[d] {
 				root = d
 			}
 			if root != "" || d == "." || d == "/" {
@@ -339,25 +346,61 @@ func (r *resolver) rust(from, ref string) int {
 			root, seg = path.Dir(root), seg[1:]
 		}
 	default:
-		root = r.crates[seg[0]]
+		if root = r.crates[seg[0]]; root == "" && r.module(path.Join(home, seg[0])) >= 0 {
+			root, seg = home, append([]string{"self"}, seg...)
+		}
 	}
 	if root == "" {
 		return -1
 	}
 	for n := len(seg); n > 1; n-- {
-		p := path.Join(root, path.Join(seg[1:n]...))
-		for _, e := range [...]string{".rs", "/mod.rs"} {
-			if i, ok := r.g.ByPath[p+e]; ok {
-				return i
-			}
+		if i := r.module(path.Join(root, path.Join(seg[1:n]...))); i >= 0 {
+			return r.used(i, seg[n:], depth)
 		}
 	}
 	for _, e := range [...]string{"/lib.rs", "/mod.rs", ".rs", "/main.rs"} { // an item of the module itself
 		if i, ok := r.g.ByPath[root+e]; ok {
+			return r.used(i, seg[1:], depth)
+		}
+	}
+	return -1
+}
+
+// module returns the file of a Rust module, or -1.
+func (r *resolver) module(p string) int {
+	for _, e := range [...]string{".rs", "/mod.rs"} {
+		if i, ok := r.g.ByPath[p+e]; ok {
 			return i
 		}
 	}
 	return -1
+}
+
+// used follows "pub use self::size::SizeFilter" in module i to the file that declares the name.
+func (r *resolver) used(i int, rest []string, depth int) int {
+	if len(rest) == 0 || depth > 3 {
+		return i
+	}
+	f := r.g.Files[i]
+	m := r.uses[i]
+	if m == nil {
+		m = map[string]string{}
+		for _, ref := range f.Refs {
+			if k := strings.LastIndex(ref.Name, "::"); ref.Kind == x.RustPath && k >= 0 && ref.Name[:k] != "self" && m[ref.Name[k+2:]] == "" {
+				m[ref.Name[k+2:]] = ref.Name
+			}
+		}
+		for _, s := range f.Syms {
+			delete(m, s.Name) // declared here
+		}
+		r.uses[i] = m
+	}
+	if p := m[rest[0]]; p != "" {
+		if t := r.rust(f.Path, p, depth+1); t >= 0 {
+			return t
+		}
+	}
+	return i
 }
 
 var includeTry = [...]string{".scss", ".css", ".sass", ".less", ".html", ".jinja", ".twig"}

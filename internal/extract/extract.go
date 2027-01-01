@@ -38,7 +38,7 @@ const (
 	Table                    // table named by a migration
 	Include                  // require/include of a file
 	GoName                   // "import/path#Name", or "#Name" for the same package
-	GoMember                 // field or method name behind a dot
+	GoMember                 // name of a method that is called
 	PyModule                 // "pkg.module#name", with leading dots when relative
 	RustPath                 // "crate::a::B", or "mod::a" for a declaration
 	Namespace                // namespace or package that is imported as a whole

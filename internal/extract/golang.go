@@ -15,6 +15,9 @@ var (
 	goDecl    = regexp.MustCompile(`^(func|type|var|const)\s+(?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?(\w+)`)
 )
 
+// everyday holds method names that say nothing about the package, because values of the standard library have them too.
+var everyday = wordSet("Add|Addr|Clone|Close|Equal|Error|Get|Header|Lock|Read|Reset|Set|Size|Start|Stop|String|Value|Write|WriteTo")
+
 // parseGo uses the parser of the standard library. Broken files give a partial
 // tree; only a file without a package clause gives nothing.
 func parseGo(f *File, src string) {
@@ -95,8 +98,10 @@ func parseGo(f *File, src string) {
 					return false
 				}
 			}
-			f.Refs = append(f.Refs, Ref{Kind: GoMember, Name: n.Sel.Name})
 		case *ast.CallExpr:
+			if s, ok := n.Fun.(*ast.SelectorExpr); ok && !everyday[s.Sel.Name] && !library(s.X, imports) {
+				f.Refs = append(f.Refs, Ref{Kind: GoMember, Name: s.Sel.Name}) // not for a field: another type often has a method of that name
+			}
 			goRoute(f, n)
 		case *ast.BasicLit:
 			if test && n.Kind == token.STRING && len(n.Value) > 3 && n.Value[1] == '/' && letter(n.Value[2]) {
@@ -110,6 +115,31 @@ func parseGo(f *File, src string) {
 			f.Refs = append(f.Refs, Ref{Kind: GoName, Name: "#" + u.Name})
 		}
 	}
+}
+
+// library reports whether x is a package or a parameter with a type of the standard library, as in w.Header().
+func library(x ast.Expr, imports map[string]string) bool {
+	id, ok := x.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if id.Obj == nil {
+		return imports[id.Name] != ""
+	}
+	p, ok := id.Obj.Decl.(*ast.Field)
+	if !ok {
+		return false
+	}
+	t := p.Type
+	if s, ok := t.(*ast.StarExpr); ok {
+		t = s.X
+	}
+	s, ok := t.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok = s.X.(*ast.Ident)
+	return ok && imports[id.Name] != "" && !strings.Contains(imports[id.Name], ".")
 }
 
 // goLines repairs the symbols of a file in the middle of an edit. The parser takes

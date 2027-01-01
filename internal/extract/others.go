@@ -694,6 +694,9 @@ func ownTypes(f *File, defs map[int]string) []string {
 			continue
 		case kw == "module" && inner[n] && !direct[n]: // only a wrapper, as "module Rails" around a class
 			continue
+		case f.Lang == "swift" && s.In != "": // other files write Order.Kind, and Kind alone is another type
+			out = append(out, s.In[strings.LastIndexByte(s.In, '.')+1:]+"."+n)
+			continue
 		}
 		if n = n[strings.LastIndexAny(n, ".:")+1:]; f.Lang != "ruby" || !core.MatchString(n) {
 			out = append(out, n)
@@ -1061,6 +1064,13 @@ func otherRefs(f *File, code, bare string, match map[int]int) {
 		capitals(bare, func(from, to int) {
 			if f.Lang == "ruby" && (strings.HasSuffix(bare[:from], "module ") || strings.HasSuffix(bare[:from], "class ")) {
 				return // opens it, and does not use it
+			}
+			if from > 1 && bare[from-1] == '.' && bare[from-2] != '.' { // a member or an inner type
+				if k == SameNS {
+					return
+				} else if f.Lang == "swift" {
+					from = wordBefore(bare, from-1)
+				}
 			}
 			if n := bare[from:to]; !seen[n] && strings.ContainsAny(n, "abcdefghijklmnopqrstuvwxyz") {
 				seen[n] = true
