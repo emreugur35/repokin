@@ -79,7 +79,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		return "Nothing found for these keywords. Try synonyms in the language of the code, or use grep." + ix.gapNote(true)
 	}
 	foot := "This is a starting list and may be incomplete. Open the listed ranges first; grep only for what is missing."
-	const footCode = "The numbered lines above are the exact current text of the files, so do not open them again. If they answer the question, answer now. Otherwise open only the missing ranges from the list."
+	const footCode = "The numbered lines above are the exact current text of the files, so do not open them again. If they answer the question, answer now. Otherwise open only the missing ranges from the list, all of them in one step."
 	gap := ix.gapNote(true)
 	total := budget(tokens, FindBudget) - text.Tokens(footCode) - text.Tokens(gap) - 40
 	p := &page{left: min(total, listBudget)}

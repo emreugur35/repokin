@@ -349,7 +349,7 @@ func words(v map[string]float64, s string, w float64) {
 
 // Weights of the ranking. They were chosen on 16 repositories in nine languages:
 // a commit title had to find the files of its commit.
-var (
+const (
 	k1       = 1.2
 	bLength  = .6 // how much a long file counts less
 	nameOnly = .4 // share of the index that holds only names; the rest has content too

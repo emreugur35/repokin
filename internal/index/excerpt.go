@@ -12,7 +12,7 @@ import (
 
 // Limits of the excerpts.
 const (
-	codeTokens  = 1500 // all quoted code: many short parts hold the answer more often than a few long ones
+	codeTokens  = 2000 // all quoted code: many short parts hold the answer more often than a few long ones
 	blockTokens = 650  // one part
 	askedTokens = 1100 // a function that the question names: agents open the rest of it anyway
 	maxLines    = 45   // code lines of one part
@@ -258,7 +258,10 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 		if f.Lang != "doc" && len(l) > lineChars {
 			l = strings.ToValidUTF8(l[:lineChars], "") + " [cut]"
 		}
-		l = fmt.Sprintf("%d %s\n", i, l)
+		if l != "" { // an empty line needs no number
+			l = fmt.Sprintf("%d %s", i, l)
+		}
+		l += "\n"
 		n := text.Tokens(l) + 1
 		if n > left {
 			break
