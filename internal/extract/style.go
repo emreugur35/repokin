@@ -177,5 +177,5 @@ next:
 			i = j
 		}
 	}
-	return string(c), string(b)
+	return frozen(c), frozen(b)
 }

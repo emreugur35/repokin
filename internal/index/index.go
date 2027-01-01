@@ -2,6 +2,7 @@
 package index
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -134,9 +135,18 @@ func (ix *Index) refresh() (int, error) {
 	commits := ix.commits
 	history := func(repos []string) {
 		defer wg.Done()
-		if head = ix.tree.Head(repos); head != ix.head || !ix.built {
-			commits = ix.tree.History(repos, maxCommits, maxCommitFiles)
+		if ix.built {
+			if head = ix.tree.Head(repos); head != ix.head {
+				commits = ix.tree.History(repos, maxCommits, maxCommitFiles)
+			}
+			return
 		}
+		// The first time both are needed. A commit made right now counts with the next one.
+		var both sync.WaitGroup
+		both.Add(1)
+		go func() { defer both.Done(); commits = ix.tree.History(repos, maxCommits, maxCommitFiles) }()
+		head = ix.tree.Head(repos)
+		both.Wait()
 	}
 	wg.Add(1)
 	go history(guess)
@@ -163,23 +173,22 @@ func (ix *Index) refresh() (int, error) {
 		}
 	}
 	parsed := make([]cached, len(todo))
-	const batch = 16 // neighbours share a folder
-	jobs := make(chan int)
+	jobs := make(chan batch)
 	for range min(runtime.NumCPU(), max(1, len(todo))) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			r := ix.tree.Reader()
 			defer r.Close()
-			for at := range jobs {
-				for i := at; i < min(at+batch, len(todo)); i++ {
+			for b := range jobs {
+				for i := b.from; i < b.to; i++ {
 					parsed[i] = parse(r, todo[i])
 				}
 			}
 		}()
 	}
-	for i := 0; i < len(todo); i += batch {
-		jobs <- i
+	for _, b := range batches(todo) {
+		jobs <- b
 	}
 	close(jobs)
 	wg.Wait()
@@ -202,6 +211,28 @@ func (ix *Index) refresh() (int, error) {
 	ix.build()
 	ix.built = true
 	return changed, nil
+}
+
+// batch is a part of a list of files that one goroutine reads.
+type batch struct {
+	from, to int
+	size     int64
+}
+
+// batches cuts a list of files into parts of similar size. Neighbours stay
+// together, because they share a folder. The heavy parts come first, so that no
+// processor is left alone with one at the end.
+func batches(files []scan.File) []batch {
+	var out []batch
+	for i, f := range files {
+		if n := len(out); n > 0 && i-out[n-1].from < 16 && out[n-1].size+f.Size <= 64<<10 {
+			out[n-1].to, out[n-1].size = i+1, out[n-1].size+f.Size
+		} else {
+			out = append(out, batch{i, i + 1, f.Size})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b batch) int { return cmp.Compare(b.size, a.size) })
+	return out
 }
 
 // parse reads one file. The result has no doc when there is no text in it. An
@@ -276,9 +307,10 @@ func (ix *Index) build() {
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	wg.Add(1)
-	go func() { defer wg.Done(); ix.G = graph.Build(code, ix.env, changes) }()
 	ix.name, ix.full, ix.docs = newBM25(len(code)), newBM25(len(code)), newBM25(len(ix.docFiles))
+	wg.Add(2)
+	go func() { defer wg.Done(); ix.G = graph.Build(code, ix.env, changes) }()
+	go func() { defer wg.Done(); ix.addDocs() }()
 	for i, f := range code {
 		v := map[string]float64{}
 		words(v, baseName(f.Path), 4)
@@ -290,12 +322,17 @@ func (ix *Index) build() {
 		for _, s := range f.Syms {
 			words(v, s.Name, 2)
 		}
-		ix.name.add(i, v)
-		for w, n := range f.Words {
-			v[w] += 1 + math.Log(float64(n))
+		for w, tf := range v {
+			ix.name.add(i, w, tf)
 		}
-		ix.full.add(i, v)
+		ix.full.addText(i, v, f.Words)
 	}
+	ix.name.done()
+	ix.full.done()
+}
+
+// addDocs fills the index of the documents.
+func (ix *Index) addDocs() {
 	for i, f := range ix.docFiles {
 		v := map[string]float64{}
 		words(v, baseName(f.Path), 4)
@@ -303,13 +340,8 @@ func (ix *Index) build() {
 		for _, h := range f.Headings {
 			words(v, h.Text, 1)
 		}
-		for w, n := range f.Words {
-			v[w] += 1 + math.Log(float64(n))
-		}
-		ix.docs.add(i, v)
+		ix.docs.addText(i, v, f.Words)
 	}
-	ix.name.done()
-	ix.full.done()
 	ix.docs.done()
 }
 
@@ -343,18 +375,44 @@ type posting struct {
 }
 
 type bm25 struct {
-	post map[string][]posting
+	post map[string]*[]posting
 	size []float64
 	avg  float64
 }
 
-func newBM25(n int) *bm25 { return &bm25{post: map[string][]posting{}, size: make([]float64, n)} }
+func newBM25(n int) *bm25 { return &bm25{post: map[string]*[]posting{}, size: make([]float64, n)} }
 
-func (b *bm25) add(i int, v map[string]float64) {
-	for w, tf := range v {
-		b.post[w] = append(b.post[w], posting{i, tf})
-		b.size[i] += math.Round(tf*1024) / 1024 // exact, so the order of the map does not matter
+func (b *bm25) add(i int, w string, tf float64) {
+	l := b.post[w]
+	if l == nil {
+		l = new([]posting)
+		b.post[w] = l
 	}
+	*l = append(*l, posting{i, tf})
+	b.size[i] += math.Round(tf*1024) / 1024 // exact, so the order of the words does not matter
+}
+
+// addText adds the words of a text and those of its names, which weigh more.
+func (b *bm25) addText(i int, names map[string]float64, words map[string]int) {
+	for w, tf := range names {
+		if n := words[w]; n > 0 {
+			tf += 1 + math.Log(float64(n))
+		}
+		b.add(i, w, tf)
+	}
+	for w, n := range words {
+		if names[w] == 0 {
+			b.add(i, w, 1+math.Log(float64(n)))
+		}
+	}
+}
+
+// with returns the files that hold a word.
+func (b *bm25) with(w string) []posting {
+	if l := b.post[w]; l != nil {
+		return *l
+	}
+	return nil
 }
 
 func (b *bm25) done() {
@@ -365,12 +423,12 @@ func (b *bm25) done() {
 }
 
 func (b *bm25) idf(w string) float64 {
-	n, df := float64(len(b.size)), float64(len(b.post[w]))
+	n, df := float64(len(b.size)), float64(len(b.with(w)))
 	return math.Log(1 + (n-df+.5)/(df+.5))
 }
 
 func (b *bm25) has(w string, doc int) bool {
-	l := b.post[w]
+	l := b.with(w)
 	k := sort.Search(len(l), func(i int) bool { return l[i].doc >= doc })
 	return k < len(l) && l[k].doc == doc
 }
@@ -381,7 +439,7 @@ func (b *bm25) score(q []string) map[int]float64 {
 	top := 1e-9
 	for _, w := range q {
 		idf := b.idf(w)
-		for _, p := range b.post[w] {
+		for _, p := range b.with(w) {
 			s[p.doc] += idf * p.tf * (k1 + 1) / (p.tf + k1*(1-bLength+bLength*b.size[p.doc]/b.avg))
 			top = max(top, s[p.doc])
 		}

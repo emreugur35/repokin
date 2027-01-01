@@ -1,6 +1,7 @@
 package text
 
 import (
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -89,6 +90,26 @@ func TestVisible(t *testing.T) {
 	for _, s := range []string{"plain\ttext\n", "görünür – metin 日本", "👨‍👩‍👧 family", "⚠️ care"} { // joiners are part of emoji
 		if Visible(s) != s {
 			t.Errorf("%q became %q", s, Visible(s))
+		}
+	}
+}
+
+// The counter remembers spellings, which must not change what is counted.
+func TestCounterAgreesWithEachWord(t *testing.T) {
+	c := NewCounter(12)
+	for _, s := range []string{
+		"orderTotal OrderTotals ORDER_TOTAL order", "HTTPServer parseURLs x y2 2FA ids Policies", "siparişDurumu İptalEt ABé aéB ŞIK", "a\xffbc \xc3 naïveBayes 日本語Text", "averyveryverylongword short", "",
+	} {
+		want := map[string]int{}
+		EachWord(s, func(w string) {
+			if len(w) <= 12 {
+				want[w]++
+			}
+		})
+		for range 2 { // the second time every spelling is known
+			if got := c.Count(s); !maps.Equal(got, want) {
+				t.Errorf("%q: got %v, want %v", s, got, want)
+			}
 		}
 	}
 }

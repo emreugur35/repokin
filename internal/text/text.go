@@ -43,66 +43,131 @@ func Split(s string) []string {
 
 // EachWord calls f for every word that Split would return.
 func EachWord(s string, f func(string)) {
-	ascii := true
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			ascii = false
-			break
-		}
-	}
-	if !ascii {
-		s = folder.Replace(s)
-	}
-	r := []rune(nil)
-	if !ascii {
-		r = []rune(s)
-	}
-	at := func(i int) rune {
-		if r != nil {
-			return r[i]
-		}
-		return rune(s[i])
-	}
-	n := len(s)
-	if r != nil {
-		n = len(r)
-	}
-	emit := func(a, b int) {
-		if b-a < 2 {
-			return
-		}
-		var w string
-		if r != nil {
-			w = string(r[a:b])
-		} else {
-			w = s[a:b]
-		}
-		f(Stem(strings.ToLower(w)))
-	}
-	start := -1
-	for i := 0; i < n; i++ {
-		c := at(i)
-		if !unicode.IsLetter(c) && !unicode.IsDigit(c) {
-			if start >= 0 {
-				emit(start, i)
-				start = -1
+	pieces(s, func(w string) { f(Stem(strings.ToLower(w))) })
+}
+
+// Counter counts words. It remembers every spelling it has seen, so that a word
+// is turned to its indexed form once and not for each file that holds it.
+type Counter struct {
+	longest int              // longer words are left out
+	known   map[string]int32 // spelling to its place in words
+	form    map[string]int32 // the same for the indexed form
+	words   []string
+	n       []int // how often each word is in the current text
+}
+
+// NewCounter returns a counter for words up to the given length.
+func NewCounter(longest int) *Counter {
+	return &Counter{longest: longest, known: map[string]int32{}, form: map[string]int32{}}
+}
+
+// Len is the number of spellings that the counter remembers.
+func (c *Counter) Len() int { return len(c.known) }
+
+// Count returns how often each word of EachWord is in s. The result holds no part of s.
+func (c *Counter) Count(s string) map[string]int {
+	var found []int32
+	pieces(s, func(w string) {
+		k, ok := c.known[w]
+		if !ok {
+			form := Stem(strings.ToLower(w))
+			if len(form) > c.longest {
+				return // not remembered, as most of these are keys and data
 			}
+			if k, ok = c.form[form]; !ok {
+				k, form = int32(len(c.words)), strings.Clone(form)
+				c.words, c.n, c.form[form] = append(c.words, form), append(c.n, 0), k
+			}
+			c.known[strings.Clone(w)] = k
+		}
+		if c.n[k]++; c.n[k] == 1 {
+			found = append(found, k)
+		}
+	})
+	out := make(map[string]int, len(found))
+	for _, k := range found {
+		out[c.words[k]], c.n[k] = c.n[k], 0
+	}
+	return out
+}
+
+// What a byte is in a word. Other scripts need a closer look.
+const (
+	lower = iota + 1
+	upper
+	digit
+	script
+)
+
+var class = func() (t [256]byte) {
+	for c := range t {
+		switch {
+		case c >= 0x80:
+			t[c] = script
+		case c >= 'a' && c <= 'z':
+			t[c] = lower
+		case c >= 'A' && c <= 'Z':
+			t[c] = upper
+		case c >= '0' && c <= '9':
+			t[c] = digit
+		}
+	}
+	return t
+}()
+
+// pieces calls f for every word of at least two letters as it is written:
+// "routeUsageState" gives route, Usage, State.
+func pieces(s string, f func(string)) {
+	for i := 0; i < len(s); {
+		if class[s[i]] == 0 {
+			i++
 			continue
 		}
-		if start < 0 {
+		from, prev := i, class[s[i]]
+		other := prev == script
+		for i++; i < len(s); i++ {
+			c := class[s[i]]
+			if c == 0 {
+				break
+			}
+			other = other || c == script
+			if c == upper && !other && (prev != upper || i+1 < len(s) && class[s[i+1]] == lower) {
+				if i-from > 1 {
+					f(s[from:i])
+				}
+				from = i
+			}
+			prev = c
+		}
+		if other {
+			piecesOf([]rune(folder.Replace(s[from:i])), f)
+		} else if i-from > 1 {
+			f(s[from:i])
+		}
+	}
+}
+
+// piecesOf is pieces for a stretch of text with letters of any script.
+func piecesOf(r []rune, f func(string)) {
+	start := -1
+	emit := func(end int) {
+		if start >= 0 && end-start > 1 {
+			f(string(r[start:end]))
+		}
+	}
+	for i, c := range r {
+		switch {
+		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
+			emit(i)
+			start = -1
+		case start < 0:
 			start = i
-			continue
-		}
-		p := at(i - 1)
-		up := unicode.IsUpper(c)
-		if up && (!unicode.IsUpper(p) || (i+1 < n && unicode.IsLower(at(i+1)))) {
-			emit(start, i)
+		case unicode.IsUpper(c) && (!unicode.IsUpper(r[i-1]) || i+1 < len(r) && unicode.IsLower(r[i+1])):
+			emit(i)
 			start = i
 		}
 	}
-	if start >= 0 {
-		emit(start, n)
-	}
+	emit(len(r))
 }
 
 // Query returns the distinct search words of the given phrases, in order.

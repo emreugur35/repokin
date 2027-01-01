@@ -11,9 +11,8 @@ import (
 // languages in methods also define functions without a keyword.
 var (
 	keywordName = regexp.MustCompile(`^[ \t]*(?:class\s+|struct\s+)?(?:\[\[[^\]\n]*\]\]\s*)?(?:(?:<(?:->|[^>\n])*>|<(?:[^<>\n]|<[^<>\n]*>)*>)\s*)?(?:[\w.]+(?:<[^\n(]*>\??|\?)\.)?((?:self\.)?[A-Za-z_][\w.:]*[?!]?)`)
-	methodSym   = regexp.MustCompile(`(?m)^([ \t]*)(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:[\w.:<>\[\],?&*~]+[ \t*&]+)*?([~A-Za-z_][\w:~]*(?:\.\w+)?)[ \t]*(?:<[^>\n]*>|<(?:[^<>(\n]|<[^<>(\n]*>)*>|\n[ \t]*)?\(`)
-	constSym    = regexp.MustCompile(`(?m)^[ \t]*(?:#[ \t]*define[ \t]+|(?:[\w<>\[\].]+[ \t]+)*?)([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b[ \t]*(?:[:=]|$|[ \t]["\d(])`)
-	notFunc     = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|new|else|do|try|throw|sizeof|typeof|defined|using|lock|foreach|synchronized|assert|await|yield|delete|case|when|with|super|this|base|in|is|as|not|and|or|operator|decltype|alignof|static_assert|__attribute__|require|print|echo|function|Function)$`)
+	methodSym   = regexp.MustCompile(`^([ \t]*)(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:[\w.:<>\[\],?&*~]+[ \t*&]+)*?([~A-Za-z_][\w:~]*(?:\.\w+)?)[ \t]*(?:<[^>\n]*>|<(?:[^<>(\n]|<[^<>(\n]*>)*>|\n[ \t]*)?\(`)
+	constSym    = regexp.MustCompile(`^[ \t]*(?:#[ \t]*define[ \t]+|(?:[\w<>\[\].]+[ \t]+)*?)([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b[ \t]*(?:[:=]|(?m:$)|[ \t]["\d(])`)
 
 	jvmPackage = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)`)
 	jvmImport  = regexp.MustCompile(`(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.[*_]|\.\{[^}]*\})?)`)
@@ -41,14 +40,16 @@ var (
 	behind     = regexp.MustCompile(`^(?:\s*\((?:[^()\n]|\([^()\n]*\))*\))?\s*([A-Za-z_]\w*)\s*(?:final\s*)?(?::[^;{()]*)?\{`)
 	gtest      = regexp.MustCompile(`^\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)`)
 	tuple      = regexp.MustCompile(`^\s*\([^()\n]*\)\??\s+(\w+)\s*(?:<[^>\n]*>)?\(`)
-	statement  = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|function|Function|defined|sizeof|typeof|decltype|alignof|static_assert|__(?:attribute|asm|typeof)__|__declspec)$`)
 	ktValue    = regexp.MustCompile(`(?m)^(?:(?:public|internal|private|const|lateinit)\s+)*(?:val|var)\s+(?:<[^>\n]*>\s*)?(?:\w+\.)?(\w+)`)
 )
 
-// Words that may stand before the keyword of a definition, and the keywords.
+// Words that may stand before the keyword of a definition, the keywords, and
+// words in front of a bracket that do not name a function.
 var (
 	modifiers = wordSet("export|public|private|protected|internal|static|async|abstract|final|sealed|open|override|virtual|inline|suspend|operator|infix|tailrec|external|pub|unsafe|const|extern|partial|data|value|case|implicit|lazy|inner|annotation|readonly|ref|file|indirect|mutating|nonisolated|convenience|required|fileprivate|local|default|typedef|fun|class|template")
 	keywords  = wordSet("func|function|def|defp|defmacro|defmodule|defprotocol|class|struct|interface|enum|trait|impl|fn|fun|type|typealias|module|mod|object|protocol|extension|record|mixin|actor|namespace|union|message|service|rpc|input|init")
+	notFunc   = wordSet("if|for|while|switch|catch|return|new|else|do|try|throw|sizeof|typeof|defined|using|lock|foreach|synchronized|assert|await|yield|delete|case|when|with|super|this|base|in|is|as|not|and|or|operator|decltype|alignof|static_assert|__attribute__|require|print|echo|function|Function")
+	statement = wordSet("if|for|while|switch|catch|return|function|Function|defined|sizeof|typeof|decltype|alignof|static_assert|__attribute__|__asm__|__typeof__|__declspec")
 )
 
 // definition is a keyword with a name: "public static class Shop".
@@ -147,6 +148,28 @@ func modifier(l string, i int) int {
 	return -1
 }
 
+// holdsConst reports whether a word like MAX_ITEMS stands at the start of a
+// line or after a space, and behind it what constSym asks for.
+func holdsConst(l, _ string) bool {
+	if strings.IndexByte(l, '_') <= 0 {
+		return false
+	}
+	for i := 0; i < len(l); i++ {
+		if l[i] < 'A' || l[i] > 'Z' || i > 0 && l[i-1] != ' ' && l[i-1] != '\t' {
+			continue
+		}
+		from := i
+		for i < len(l) && (l[i] == '_' || l[i] >= 'A' && l[i] <= 'Z' || l[i] >= '0' && l[i] <= '9') {
+			i++
+		}
+		rest := strings.TrimLeft(l[i:], " \t")
+		if (rest == "" || rest[0] == ':' || rest[0] == '=' || len(rest) < len(l)-i && (rest[0] == '"' || rest[0] == '(' || rest[0] >= '0' && rest[0] <= '9')) && strings.IndexByte(l[from:i], '_') > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Languages whose blocks end by indentation or with a word instead of a brace.
 var noBraces = map[string]bool{"ruby": true, "elixir": true, "lua": true, "graphql": false}
 
@@ -236,7 +259,7 @@ func parseOther(f *File, src string) {
 		case "init":
 			continue
 		}
-		if name == "" || name == "var" || name == "let" || kind != "func" && notFunc.MatchString(name) && !macroName.MatchString(name) || kind == "func" && f.Lang == "c" {
+		if name == "" || name == "var" || name == "let" || kind != "func" && notFunc[name] && !macroName.MatchString(name) || kind == "func" && f.Lang == "c" {
 			continue // a function may be called delete or new
 		}
 		in := ""
@@ -282,19 +305,33 @@ func parseOther(f *File, src string) {
 			types[y.Name] = y.Kind == "class"
 		}
 		for _, m := range onLines(methodSym, bare, 5000, func(l, next string) bool {
-			return strings.IndexByte(l, '(') >= 0 || strings.HasPrefix(strings.TrimLeft(next, " \t"), "(")
+			if strings.IndexByte(l, '(') < 0 && !strings.HasPrefix(strings.TrimLeft(next, " \t"), "(") {
+				return false
+			}
+			t := strings.TrimLeft(l, " \t")
+			n := 0
+			for n < len(t) && ascii(t[n]) {
+				n++
+			}
+			if n == 0 || n == len(t) {
+				return true
+			}
+			call := t[n] == '(' && len(t) < len(l) && f.Lang == "c" // inside of a function
+			return !call && !(notFunc[t[:n]] && (t[n] == '(' || t[n] == ' '))
 		}) {
 			name, a := bare[m[4]:m[5]], ix.at(m[4])
 			head := strings.TrimSpace(bare[m[3]:m[4]])
-			if t := tuple.FindStringSubmatchIndex(bare[m[5]:lineEnd(bare, m[5])]); f.Lang == "csharp" && t != nil && modifiers[name] { // public (int, string) Find(
-				name, head, m[5] = bare[m[5]+t[2]:m[5]+t[3]], name, m[5]+t[3]
+			if f.Lang == "csharp" && modifiers[name] { // public (int, string) Find(
+				if t := tuple.FindStringSubmatchIndex(bare[m[5]:lineEnd(bare, m[5])]); t != nil {
+					name, head, m[5] = bare[m[5]+t[2]:m[5]+t[3]], name, m[5]+t[3]
+				}
 			}
 			if of, n, ok := strings.Cut(name, "."); ok && f.Lang == "csharp" && head != "" { // void IShop.Save(
 				name = n
 			} else if ok && (f.Lang != "dart" || !types[of]) {
 				continue // a call; in Dart also a constructor with a name
 			}
-			if seen[a] || strings.HasSuffix(name, ":") || statement.MatchString(name) || head == "" && notFunc.MatchString(name) || notFunc.MatchString(firstWord(head)) || strings.HasSuffix(head, "=") || strings.HasSuffix(head, ".") {
+			if seen[a] || strings.HasSuffix(name, ":") || statement[name] || head == "" && notFunc[name] || notFunc[firstWord(head)] || strings.HasSuffix(head, "=") || strings.HasSuffix(head, ".") {
 				continue
 			}
 			if f.Lang == "c" && len(m) > 3 && m[3]-m[2] > 0 && head == "" {
@@ -319,7 +356,7 @@ func parseOther(f *File, src string) {
 			f.Syms = append(f.Syms, Symbol{Name: name, Kind: "func", In: in, Start: a, End: max(a, e)})
 		}
 	}
-	for _, m := range onLines(constSym, bare, 500, func(l, _ string) bool { return strings.IndexByte(l, '_') > 0 }) {
+	for _, m := range onLines(constSym, bare, 500, holdsConst) {
 		if a := ix.at(m[2]); !seen[a] && depthless(bare, m[0]) {
 			seen[a] = true
 			f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: a})
@@ -395,10 +432,7 @@ func ownTypes(f *File, defs map[int]string) []string {
 	return out
 }
 
-var (
-	exName  = regexp.MustCompile(`\b[A-Z]\w*(?:\.[A-Z]\w*)*`)
-	exAlias = regexp.MustCompile(`(?m)^[ \t]*alias[ \t]+([\w.]*\w)(?:(\.\{)|[ \t]*,[ \t]*as:[ \t]*(\w+))?`)
-)
+var exAlias = regexp.MustCompile(`(?m)^[ \t]*alias[ \t]+([\w.]*\w)(?:(\.\{)|[ \t]*,[ \t]*as:[ \t]*(\w+))?`)
 
 // elixirNames returns the full names of the modules that a file uses.
 func elixirNames(bare, self string) []string {
@@ -431,11 +465,19 @@ func elixirNames(bare, self string) []string {
 			out = append(out, n)
 		}
 	}
-	for _, m := range exName.FindAllStringIndex(bare, -1) {
-		if strings.HasPrefix(bare[m[1]:], ".{") {
-			continue // the names in the list are what is used
+	done := 0
+	capitals(bare, func(from, to int) { // Shop.Orders is one name
+		if from < done {
+			return
 		}
-		head, rest, _ := strings.Cut(bare[m[0]:m[1]], ".")
+		for to+1 < len(bare) && bare[to] == '.' && bare[to+1] >= 'A' && bare[to+1] <= 'Z' {
+			for to++; to < len(bare) && ascii(bare[to]); to++ {
+			}
+		}
+		if done = to; strings.HasPrefix(bare[to:], ".{") {
+			return // the names in the list are what is used
+		}
+		head, rest, _ := strings.Cut(bare[from:to], ".")
 		if full := short[head]; full != "" {
 			head = full
 		}
@@ -443,7 +485,7 @@ func elixirNames(bare, self string) []string {
 			head += "." + rest
 		}
 		use(head)
-	}
+	})
 	for _, as := range sortedKeys(short) { // also those written as Shop.{Order, Item}
 		use(short[as])
 	}
@@ -520,7 +562,7 @@ func oneBranch(s string) string {
 		}
 		i = to + 1
 	}
-	return string(b)
+	return frozen(b)
 }
 
 // attribute says how a line with an attribute or annotation starts.

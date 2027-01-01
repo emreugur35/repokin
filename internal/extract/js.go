@@ -1,19 +1,36 @@
 package extract
 
 import (
+	"math"
 	"path"
 	"regexp"
 	"strings"
 )
 
 var (
-	jsTop     = regexp.MustCompile(`(?m)^( {0,4}|\t{0,2})(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:const\s+)?(function\s*\*?|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)`)
-	jsMethod  = regexp.MustCompile(`(?m)^(\s+)(?:(?:public|private|protected|static|readonly|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\((?:[^;\n]*(?:\{|,|\())?\s*$`)
+	jsTop     = regexp.MustCompile(`^( {0,4}|\t{0,2})(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:const\s+)?(function\s*\*?|class|interface|type|enum|const|let|var)\s+([A-Za-z_$][\w$]*)`)
+	jsMethod  = regexp.MustCompile(`^([ \t]+)(?:(?:public|private|protected|static|readonly|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\((?:[^;\n]*(?:\{|,|\())?\s*(?m:$)`)
 	twoSpaces = regexp.MustCompile(`(?m)^  [^\s*]`)
 	tplVar    = regexp.MustCompile(`\$\{[^}]*\}`)
 	fnValue   = regexp.MustCompile(`^\s*(?::[^=]*)?=\s*(?:async\s*)?(?:function\b|\([^)]*\)?|[\w$]+\s*=>|(?:React\.)?(?:useCallback|memo|forwardRef|lazy)\b)`)
 	notName   = regexp.MustCompile(`^(?:if|for|while|switch|catch|return|function|constructor|else|do|try|await|new|typeof)$`)
 )
+
+// The words that can begin a match of jsTop.
+var jsFirst = wordSet("export|default|declare|abstract|async|const|function|class|interface|type|enum|let|var")
+
+// startsTop reports whether jsTop can match on a line.
+func startsTop(l, _ string) bool {
+	i := 0
+	for i < len(l) && i < 5 && (l[i] == ' ' || l[i] == '\t') {
+		i++
+	}
+	j := i
+	for j < len(l) && l[j] >= 'a' && l[j] <= 'z' {
+		j++
+	}
+	return jsFirst[l[i:j]]
+}
 
 func parseJS(f *File, src string) {
 	code, bare := blank(src, false)
@@ -37,8 +54,8 @@ func parseJS(f *File, src string) {
 	if strings.Contains(src, "\n  ") && twoSpaces.MatchString(bare) {
 		deep = 2
 	}
-	for _, m := range near(jsTop, bare, 200, "function", "class", "interface", "type", "enum", "const", "let", "var") {
-		ind, kw, name := strings.TrimLeft(bare[m[2]:m[3]], "\n"), strings.Fields(bare[m[4]:m[5]])[0], bare[m[6]:m[7]]
+	for _, m := range onLines(jsTop, bare, math.MaxInt, startsTop) {
+		ind, kw, name := bare[m[2]:m[3]], strings.Fields(bare[m[4]:m[5]])[0], bare[m[6]:m[7]]
 		if name == "extends" || name == "implements" { // export default class extends Controller
 			name = strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
 		}
@@ -77,10 +94,11 @@ func parseJS(f *File, src string) {
 		}
 	}
 	if len(member) > 0 {
-		for _, m := range jsMethod.FindAllStringSubmatchIndex(bare, -1) {
+		for _, m := range onLines(jsMethod, bare, math.MaxInt, func(l, next string) bool {
+			return l != "" && (l[0] == ' ' || l[0] == '\t') && (strings.IndexByte(l, '(') >= 0 || strings.HasPrefix(strings.TrimLeft(next, " \t"), "("))
+		}) {
 			ind, name, a := bare[m[2]:m[3]], bare[m[4]:m[5]], ix.at(m[4])
-			ind = ind[strings.LastIndexByte(ind, '\n')+1:]
-			if ind == "" || member[a] != ind || notName.MatchString(name) {
+			if member[a] != ind || notName.MatchString(name) {
 				continue
 			}
 			if e := jsEnd(lines, a, ind); e > a {

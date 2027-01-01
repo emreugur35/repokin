@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -282,5 +284,26 @@ func TestBestFileAtSmallBudget(t *testing.T) {
 	s, err := ix.FindContext([]string{"checkout", "discount"}, 1)
 	if err != nil || !strings.HasPrefix(s, "app/Http/Controllers/CheckoutDiscountController.php") {
 		t.Errorf("%v\n%s", err, s)
+	}
+}
+
+// One large file must neither wait for the end nor hold up its neighbours.
+func TestBatches(t *testing.T) {
+	var files []scan.File
+	for i := range 50 {
+		files = append(files, scan.File{Path: strconv.Itoa(i), Size: 1000})
+	}
+	files[20].Size = 300_000
+	seen := make([]int, len(files))
+	for k, b := range batches(files) {
+		if heavy := b.from == 20 && b.to == 21; heavy != (k == 0) {
+			t.Errorf("batch %d holds the files %d to %d", k, b.from, b.to)
+		}
+		for i := b.from; i < b.to; i++ {
+			seen[i]++
+		}
+	}
+	if slices.Min(seen) != 1 || slices.Max(seen) != 1 {
+		t.Errorf("how often each file is read: %v", seen)
 	}
 }

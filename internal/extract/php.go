@@ -1,17 +1,18 @@
 package extract
 
 import (
+	"math"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 var (
 	phpNS     = regexp.MustCompile(`(?m)^\s*(?:<\?php\s+)?namespace\s+([\w\\]+)\s*[;{]`)
 	phpUse    = regexp.MustCompile(`(?m)^use\s+([^;(]+);`)
-	phpAttr   = regexp.MustCompile(`(?:\s|#\[[^\n]*\]|\b(?:abstract|final|readonly)\b)+$`)
-	phpClass  = regexp.MustCompile(`(?m)^[ \t]*(?:(?:abstract|final|readonly)\s+)*(class|interface|trait|enum)\s+(\w+)`)
-	phpFunc   = regexp.MustCompile(`(?m)^[ \t]*(?:(?:abstract|final|public|protected|private|static)\s+)*function\s+&?(\w+)\s*\(`)
-	phpConst  = regexp.MustCompile(`(?m)^[ \t]*(?:(?:final|public|protected|private)\s+)*const\s+(?:[\w|?\\]+\s+)?([A-Z]\w*)\s*=`)
+	phpClass  = regexp.MustCompile(`^[ \t]*(?:(?:abstract|final|readonly)\s+)*(class|interface|trait|enum)\s+(\w+)`)
+	phpFunc   = regexp.MustCompile(`^[ \t]*(?:(?:abstract|final|public|protected|private|static)\s+)*function\s+&?(\w+)\s*\(`)
+	phpConst  = regexp.MustCompile(`^[ \t]*(?:(?:final|public|protected|private)\s+)*const\s+(?:[\w|?\\]+\s+)?([A-Z]\w*)\s*=`)
 	phpFQCN   = regexp.MustCompile(`\\?[A-Z]\w*(?:\\\w+)+`)
 	phpTable  = regexp.MustCompile(`\$table\s*=\s*['"](\w+)['"]`)
 	phpInc    = regexp.MustCompile(`\b(?:require|include)(?:_once)?\b[^;'"\n]*['"]([^'"\n]+\.php)['"]`)
@@ -37,6 +38,20 @@ func notBefore(s string, i int) bool {
 		}
 	}
 	return false
+}
+
+var phpModifiers = wordSet("abstract|final|readonly|public|protected|private|static")
+
+// phpStarts returns a filter for lines that begin with a modifier or with one of the words.
+func phpStarts(words ...string) func(string, string) bool {
+	return func(l, _ string) bool {
+		l = strings.TrimLeft(l, " \t")
+		n := 0
+		for n < len(l) && ascii(l[n]) {
+			n++
+		}
+		return n > 0 && (slices.Contains(words, l[:n]) || phpModifiers[l[:n]])
+	}
 }
 
 func parsePHP(f *File, src string) {
@@ -71,7 +86,7 @@ func parsePHP(f *File, src string) {
 		}
 		return ix.at(from)
 	}
-	for _, m := range near(phpClass, bare, 200, "class", "interface", "trait", "enum") {
+	for _, m := range onLines(phpClass, bare, math.MaxInt, phpStarts("class", "interface", "trait", "enum")) {
 		n := bare[m[4]:m[5]]
 		if f.Role == "" && len(f.Classes) < 20 {
 			f.Role = docBefore(src, m[2])
@@ -79,17 +94,17 @@ func parsePHP(f *File, src string) {
 		f.Classes = append(f.Classes, n)
 		f.Syms = append(f.Syms, Symbol{n, "class", "", ix.at(m[2]), block(m[5])})
 	}
-	for _, m := range near(phpFunc, bare, 200, "function") {
+	for _, m := range onLines(phpFunc, bare, math.MaxInt, phpStarts("function")) {
 		if n := bare[m[2]:m[3]]; n != "__construct" {
 			f.Syms = append(f.Syms, Symbol{n, "func", "", ix.at(m[2]), block(m[3])})
 		}
 	}
-	for _, m := range near(phpConst, bare, 200, "const") {
+	for _, m := range onLines(phpConst, bare, math.MaxInt, phpStarts("const")) {
 		f.Syms = append(f.Syms, Symbol{bare[m[2]:m[3]], "const", "", ix.at(m[2]), block(m[3])})
 	}
 
 	imported := map[string]string{}
-	for _, m := range near(phpUse, bare, 4000, "use ", "use\t") {
+	for _, m := range near(phpUse, bare, 4000, "\nuse ", "\nuse\t") {
 		for _, u := range splitUse(group(bare, m, 1)) {
 			imported[u.alias] = u.name
 			f.Refs = append(f.Refs, Ref{Kind: Class, Name: u.name})
@@ -167,8 +182,17 @@ func splitUse(s string) []use {
 // docBefore returns the first sentence of the comment that stands directly above position i.
 func docBefore(src string, i int) string {
 	head := src[:i]
-	if m := phpAttr.FindStringIndex(head[max(0, i-600):]); m != nil {
-		head = head[:max(0, i-600)+m[0]]
+	for again := true; again; { // attributes and modifiers stand between the two
+		head = strings.TrimRight(head, " \t\r\n")
+		again = false
+		if k := wordBefore(head, len(head)); phpModifiers[head[k:]] {
+			head, again = head[:k], true
+		} else if strings.HasSuffix(head, "]") {
+			line := strings.LastIndexByte(head, '\n') + 1
+			if k := strings.Index(head[line:], "#["); k >= 0 {
+				head, again = head[:line+k], true
+			}
+		}
 	}
 	head, ok := strings.CutSuffix(head, "*/")
 	a := strings.LastIndex(head, "/**")
@@ -257,7 +281,7 @@ func phpStrings(f *File, s string) {
 			}
 		}
 	}
-	for _, m := range near(phpInc, s, 300, "require", "include") {
+	for _, m := range near(phpInc, s, 0, "require", "include") {
 		found[Include] = append(found[Include], group(s, m, 1))
 	}
 	for _, m := range near(phpPart, s, 300, "get_template_part") {

@@ -77,19 +77,23 @@ func numbers(src string) map[string][]int32 {
 			continue
 		}
 		a := i
-		digits := true
-		for i < len(src) && word(src[i]) {
-			digits = digits && src[i] >= '0' && src[i] <= '9'
-			i++
+		for i++; i < len(src) && word(src[i]); i++ {
 		}
 		w := src[a:i]
 		i--
-		if !digits {
-			if len(w) <= 5 {
-				if n := numberWords[strings.ToLower(w)]; n != "" {
+		if c < '0' || c > '9' {
+			if len(w) >= 3 && len(w) <= 5 && strings.IndexByte("tfsenTFSEN", c) >= 0 {
+				var low [5]byte
+				for k := range len(w) {
+					low[k] = w[k] | 0x20
+				}
+				if n := numberWords[string(low[:len(w)])]; n != "" {
 					add(n)
 				}
 			}
+			continue
+		}
+		if strings.Trim(w, "0123456789") != "" {
 			continue
 		}
 		if len(w) > 6 || len(w) > 1 && w[0] == '0' {

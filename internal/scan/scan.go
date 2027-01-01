@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -531,6 +532,7 @@ type Reader struct {
 	t   *Tree
 	in  string
 	dir *os.Root
+	buf bytes.Buffer
 }
 
 func (t *Tree) Reader() *Reader { return &Reader{t: t} }
@@ -554,16 +556,24 @@ func (r *Reader) Read(p string) (string, error) {
 			}
 		}
 	}
-	if st, err := r.dir.Lstat(name); err != nil {
-		return "", err
-	} else if !st.Mode().IsRegular() || st.Size() > MaxSize { // also a pipe, which would block
-		return "", nil
-	}
-	b, err := r.dir.ReadFile(name)
+	st, err := r.dir.Lstat(name)
 	if err != nil {
 		return "", err
 	}
-	b = fromUTF16(b)
+	if !st.Mode().IsRegular() || st.Size() > MaxSize { // also a pipe, which would block
+		return "", nil
+	}
+	f, err := r.dir.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	r.buf.Reset()
+	r.buf.Grow(int(st.Size()) + bytes.MinRead) // enough for the whole file and the read that finds its end
+	if _, err := r.buf.ReadFrom(io.LimitReader(f, MaxSize+1)); err != nil {
+		return "", err
+	}
+	b := fromUTF16(r.buf.Bytes())
 	if len(b) > MaxSize || bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {
 		return "", nil
 	}

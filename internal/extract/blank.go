@@ -1,6 +1,9 @@
 package extract
 
-import "strings"
+import (
+	"strings"
+	"unsafe"
+)
 
 // blank returns two copies of src with the same length and line breaks:
 // code has comments replaced by spaces, bare has string contents replaced as well.
@@ -125,8 +128,11 @@ func blank(src string, php bool) (code, bare string) {
 		}
 		i++
 	}
-	return string(c), string(b)
+	return frozen(c), frozen(b)
 }
+
+// frozen returns b as a string without a copy. Nobody may change b afterwards.
+func frozen(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
 
 func lineEnd(s string, i int) int {
 	if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
@@ -175,9 +181,14 @@ func heredoc(s string, i int) int {
 	return len(s)
 }
 
-func word(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
-}
+func word(c byte) bool { return wordChar[c] }
+
+var wordChar = func() (t [256]bool) {
+	for c := range t {
+		t[c] = c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
+	}
+	return t
+}()
 
 func regexCanStart(s string, i int, prev byte) bool {
 	if i+1 < len(s) && (s[i+1] == '>' || s[i+1] == ' ') {

@@ -4,8 +4,10 @@ package extract
 import (
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"repokin/internal/text"
 )
@@ -127,17 +129,20 @@ const MaxWord = 40
 
 // plain knows a file by its words only.
 func plain(p, src string) *File {
-	f := &File{Path: p, Lang: Lang(p), Test: IsTest(p), Lines: strings.Count(src, "\n") + 1, Words: map[string]int{}}
+	f := &File{Path: p, Lang: Lang(p), Test: IsTest(p), Lines: strings.Count(src, "\n") + 1}
 	if strings.HasSuffix(src, "\n") {
 		f.Lines--
 	}
-	text.EachWord(src, func(w string) {
-		if len(w) <= MaxWord {
-			f.Words[w]++
-		}
-	})
+	c := counters.Get().(*text.Counter)
+	f.Words = c.Count(src)
+	if c.Len() < 200_000 { // a very large project starts again with an empty one
+		counters.Put(c)
+	}
 	return f
 }
+
+// counters holds one word table for each file that is parsed at the same time.
+var counters = sync.Pool{New: func() any { return text.NewCounter(MaxWord) }}
 
 func parse(p, src string) *File {
 	f := plain(p, src)
@@ -169,18 +174,60 @@ func parse(p, src string) *File {
 	f.Refs = refs
 	sort.SliceStable(f.Syms, func(i, j int) bool { return f.Syms[i].Start < f.Syms[j].Start })
 	values(f, src)
+	release(f)
 	return f
+}
+
+// release copies the names of a file out of its text. Otherwise one name would
+// keep the whole text in memory, and its copy without comments as well.
+func release(f *File) {
+	own := func(l ...*string) {
+		for _, s := range l {
+			*s = strings.Clone(*s)
+		}
+	}
+	own(&f.Role, &f.Namespace, &f.Table)
+	f.Syms, f.Refs = slices.Clone(f.Syms), slices.Clone(f.Refs) // behind the end are those that were sorted out
+	for i := range f.Syms {
+		own(&f.Syms[i].Name, &f.Syms[i].In)
+	}
+	for i := range f.Refs {
+		own(&f.Refs[i].Name, &f.Refs[i].Verb)
+	}
+	for i := range f.Routes {
+		r := &f.Routes[i]
+		own(&r.Verb, &r.URI, &r.Name, &r.Class, &r.Page, &r.View)
+	}
+	for i := range f.Headings {
+		own(&f.Headings[i].Text)
+	}
+	for i := range f.Lists {
+		own(&f.Lists[i].Name)
+		for k := range f.Lists[i].Items {
+			own(&f.Lists[i].Items[k])
+		}
+	}
+	for _, l := range [...][]string{f.Classes, f.Types} {
+		for i := range l {
+			own(&l[i])
+		}
+	}
+	if f.Nums != nil { // a map takes over the key of every assignment, so it needs a new one
+		nums := make(map[string][]int32, len(f.Nums))
+		for n, l := range f.Nums {
+			nums[strings.Clone(n)] = l
+		}
+		f.Nums = nums
+	}
 }
 
 // lineIndex converts byte offsets to line numbers.
 type lineIndex []int
 
 func newLineIndex(s string) lineIndex {
-	l := lineIndex{0}
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			l = append(l, i+1)
-		}
+	l := make(lineIndex, 1, strings.Count(s, "\n")+1)
+	for i := lineEnd(s, 0); i < len(s); i = lineEnd(s, i+1) {
+		l = append(l, i+1)
 	}
 	return l
 }
@@ -249,9 +296,40 @@ func parseDoc(f *File, src string) {
 		}
 		f.Headings = append(f.Headings, Heading{i + 1, h})
 	}
-	for _, m := range mdPath.FindAllString(src, -1) {
-		for _, x := range Braces(strings.Join(strings.Fields(m), "")) {
-			f.Refs = append(f.Refs, Ref{Kind: DocPath, Name: x})
+	mdPaths(src, func(part string) {
+		for _, m := range mdPath.FindAllString(part, -1) {
+			for _, x := range Braces(strings.Join(strings.Fields(m), "")) {
+				f.Refs = append(f.Refs, Ref{Kind: DocPath, Name: x})
+			}
+		}
+	})
+}
+
+// mdPaths calls do for the parts of a document that can hold a match of mdPath:
+// characters of a path and lists in braces, with a dot before a letter.
+func mdPaths(s string, do func(string)) {
+	inPath := func(c byte) bool { return ascii(c) || c == '.' || c == '-' || c == '/' }
+	for i := 0; i < len(s); i++ {
+		from, dot := i, false
+		for ; i < len(s); i++ {
+			if s[i] == '{' {
+				j := i + 1
+				for j < len(s) && (inPath(s[j]) || s[j] == ',' || s[j] == ' ' || s[j] == '\n') {
+					dot = dot || s[j] == '.'
+					j++
+				}
+				if j == i+1 || j == len(s) || s[j] != '}' {
+					break
+				}
+				i = j
+			} else if !inPath(s[i]) {
+				break
+			} else if s[i] == '.' && i+1 < len(s) && letter(s[i+1]) {
+				dot = true
+			}
+		}
+		if dot {
+			do(s[from:i])
 		}
 	}
 }

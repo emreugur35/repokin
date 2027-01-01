@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -159,4 +160,79 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A word that was seen before must not cost memory again: words are half of the
+// work of the first index.
+func TestKnownWordsAreCheap(t *testing.T) {
+	src := strings.Repeat("The OrderTotal and the HttpServer share RouteNames.\n", 2000)
+	Parse("a.md", src)
+	if n := testing.AllocsPerRun(5, func() { Parse("a.md", src) }); n > 200 {
+		t.Errorf("%.0f allocations for the same few words", n)
+	}
+}
+
+// The index keeps the names of a file, not its text.
+func TestNamesDoNotKeepTheText(t *testing.T) {
+	heap := func() int {
+		var m runtime.MemStats
+		for range 3 { // what lies in a pool goes with the second one
+			runtime.GC()
+		}
+		runtime.ReadMemStats(&m)
+		return int(m.HeapAlloc)
+	}
+	for p, src := range map[string]string{
+		"a.ts":  "import { a } from './b'\nexport const LIMIT_OF_ITEMS = 3\nexport class Shop {\n  open() {\n    return 3\n  }\n}\n",
+		"a.go":  "package a\n\nimport \"fmt\"\n\nfunc Shop() { fmt.Println(3, 3) }\n",
+		"a.php": "<?php\nnamespace A;\nuse B\\C;\nclass Shop extends C { const SIZES = ['a1', 'b2', 'c3']; }\n",
+		"a.cs":  "using A.B;\nnamespace C;\nclass Shop { void Open() { var a = 3; } }\n",
+		"a.md":  "# Shop\n\nSee a/b.go and 3 more, 3 in all.\n",
+	} {
+		before := heap()
+		var files []*File
+		for range 30 {
+			files = append(files, Parse(p, src+strings.Repeat(" \n", 50_000)))
+		}
+		if kept := (heap() - before) / len(files); kept > 20_000 {
+			t.Errorf("%s: a text of 100 kB keeps %d kB in memory", p, kept/1000)
+		}
+		runtime.KeepAlive(files)
+	}
+}
+
+// Lines are looked at before a pattern runs on them. These are easy to lose.
+func TestDefinitionsOverLines(t *testing.T) {
+	for _, c := range []struct{ path, src, want string }{
+		{"a.ts", "export default async\nfunction load(\n  a) {\n}\nclass A {\n\n  public async save(\n    a) {\n    if (a) {\n      b()\n    }\n  }\n}\n", "load A save"},
+		{"a.php", "<?php\n/** Keeps the orders. More. */\n#[Entity] #[Table('a')]\nfinal\nreadonly class Order {\n  final public const string MAX_A = 'b';\n  abstract protected\n  function total(\n  ): int;\n}\n", "Order MAX_A total"},
+		{"a.cc", "int\nmain(int a) {\n  run(a);\n  return f(a);\n}\n#define MAX_ITEMS 4\nconst int MIN_ITEMS = 3;\nLOG_CALL(a);\n", "main MAX_ITEMS MIN_ITEMS"},
+		{"a.cs", "class A {\n  public (int a, string b) Find(int c) {\n  }\n}\n", "A Find"},
+	} {
+		f := Parse(c.path, c.src)
+		var got []string
+		for _, s := range f.Syms {
+			got = append(got, s.Name)
+		}
+		if g := strings.Join(got, " "); g != c.want {
+			t.Errorf("%s: got %q, want %q", c.path, g, c.want)
+		}
+		if c.path == "a.php" && f.Role != "Keeps the orders" {
+			t.Errorf("role is %q", f.Role)
+		}
+	}
+	var got []string
+	for _, r := range Parse("a.md", "See src/{a,\nb}.go, {not closed.py or {x y}/c.tsx. v1.2 and .github/d.md.").Refs {
+		got = append(got, r.Name)
+	}
+	if g := strings.Join(got, " "); g != "src/a.go src/b.go closed.py xy/c.tsx .github/d.md" {
+		t.Errorf("paths: %q", g)
+	}
+	got = nil
+	for _, r := range Parse("a.ex", "defmodule Shop.Web do\n  alias Shop.{Order, Item}\n  def a, do: Order.Line.new(Ecto.Query.from(x), xShop.Y)\nend\n").Refs {
+		got = append(got, r.Name)
+	}
+	if g := strings.Join(got, " "); g != "Shop.Web Shop.Order Shop.Item Shop.Order.Line Ecto.Query Y" {
+		t.Errorf("names: %q", g)
+	}
 }
