@@ -205,7 +205,7 @@ func TestFileShrinksDuringAnAnswer(t *testing.T) {
 
 // A short name can lead to a file that git knows but that holds no readable text.
 func TestLookupOfUnreadableFile(t *testing.T) {
-	ix := project(t, map[string]string{"src/Shop/Checkout.cs": "\xff\xfec\x00l\x00a\x00s\x00s\x00", "src/a.cs": "class A {}\n"})
+	ix := project(t, map[string]string{"src/Shop/Checkout.cs": "class\x00Checkout\x00", "src/a.cs": "class A {}\n"})
 	for _, p := range []string{"Checkout.cs", "Checkout", "src/Shop/Checkout.cs"} {
 		if f, err := ix.Lookup(p); err == nil {
 			t.Errorf("%s: %v", p, f)

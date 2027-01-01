@@ -103,7 +103,10 @@ func Lang(p string) string {
 }
 
 // IsTest reports whether a path is a test by the usual naming conventions.
-func IsTest(p string) bool { return testPath.MatchString(p) }
+func IsTest(p string) bool {
+	known := strings.Contains(p, "est") || strings.Contains(p, "spec") || strings.Contains(p, "e2e") // the pattern alone is slow
+	return known && testPath.MatchString(p)
+}
 
 var testPath = regexp.MustCompile(`(?:^|/)(?:[Tt]ests?|__tests__|spec|e2e|[\w.]*\.Tests?)/|\.(?:test|spec)\.\w+$|(?:^|/)src/(?:test[A-Z]\w*|\w+Test)/(?:java|kotlin|groovy|scala|resources)/|_test\.\w+$|_spec\.(?:rb|lua|[cm]?[jt]sx?)$|(?:^|/)test_\w+\.py$|Tests?\.(?:php|java|kt|scala|cs|swift)$`)
 

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -16,11 +17,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 
 	"repokin/internal/extract"
 	"repokin/internal/text"
@@ -29,8 +32,8 @@ import (
 // MaxSize is the largest file that is read. Larger files are data or bundles.
 const MaxSize = 400_000
 
-// maxEntries is how much of a folder without git is looked at.
-const maxEntries = 60_000
+// maxEntries is how much of a folder without git is looked at. Only tests change it.
+var maxEntries = 60_000
 
 var errNotRepo = errors.New("not a git repository")
 
@@ -131,7 +134,7 @@ func environ() []string {
 			env = append(env, v)
 		}
 	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "LC_ALL=C")
+	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "LC_ALL=C")
 }
 
 // realGit finds the program behind /usr/bin/git on a Mac, which only looks for it, every time.
@@ -166,7 +169,7 @@ func git(dir string, args ...string) ([]byte, error) { return gitFor(30*time.Sec
 func gitFor(limit time.Duration, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	c := exec.CommandContext(ctx, program(), append([]string{"--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
+	c := exec.CommandContext(ctx, program(), append([]string{"-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
 		"-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "color.grep=false", "-c", "safe.bareRepository=explicit"}, args...)...)
 	c.Dir, c.Env, c.WaitDelay = dir, environ(), time.Second
 	var stderr bytes.Buffer
@@ -207,14 +210,15 @@ func top(dir string) (string, error) {
 		return root, nil
 	case errors.Is(err, exec.ErrNotFound):
 		return "", errors.New("git was not found in PATH")
-	case strings.Contains(err.Error(), "dubious ownership"):
-		return "", errors.New("git refuses this repository because another user owns it; run: git config --global --add safe.directory <path>")
+	case strings.Contains(err.Error(), "safe.directory"):
+		_, command, _ := strings.Cut(err.Error(), "call:")
+		return "", fmt.Errorf("git refuses this repository because another user owns it; run: %s", strings.TrimSpace(command))
 	}
 	if _, serr := os.Stat(dir); serr != nil {
 		return "", serr
 	}
-	for _, s := range [...]string{"not a git repository", "bare repository", "run in a work tree"} {
-		if strings.Contains(err.Error(), s) {
+	for _, s := range [...]string{"not a git repository", "must be run in a work tree", "cannot use bare repository"} {
+		if strings.Contains(strings.ToLower(err.Error()), s) {
 			return "", errNotRepo
 		}
 	}
@@ -277,8 +281,12 @@ type Listing struct {
 	Project []File   // files that define import names
 	Repos   []string // git repositories inside the tree, "" for the root itself
 	Large   []string // files that would be indexed if they were smaller
+	Closed  []string // repositories inside of a repository, and those that git cannot read
 	Partial bool     // the folder has more entries than are looked at
 }
+
+var modulePath = regexp.MustCompile(`(?m)^\s*path\s*=\s*(.*\S)`)
+var hidden = regexp.MustCompile(`(?:^|/)\.`)
 
 // IsRepo reports whether the root itself is a git repository.
 func (t *Tree) IsRepo() bool { return t.git }
@@ -301,12 +309,17 @@ func (t *Tree) List() (l Listing, err error) {
 func (t *Tree) list() (Listing, error) {
 	var l Listing
 	var paths []string
+	if _, err := os.Lstat(filepath.Join(t.Root, ".git")); err == nil && !t.git { // "git init" after the start
+		root, err := top(t.Root)
+		t.git = err == nil && holds(t.Root, root)
+	}
 	if t.git {
 		l.Repos = []string{""}
 	} else {
 		paths = t.walk(&l)
 	}
 	lists := make([][]string, len(l.Repos))
+	inner := make([][]string, len(l.Repos))
 	errs := make([]error, len(l.Repos))
 	var wg sync.WaitGroup
 	for i, r := range l.Repos {
@@ -316,8 +329,17 @@ func (t *Tree) list() (Listing, error) {
 			out, err := git(filepath.Join(t.Root, filepath.FromSlash(r)), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 			errs[i] = err
 			for _, p := range strings.Split(string(out), "\x00") {
-				if p != "" {
+				if strings.HasSuffix(p, "/") { // a repository, as git names no other folder
+					inner[i] = append(inner[i], path.Join(r, p))
+				} else if p != "" {
 					lists[i] = append(lists[i], path.Join(r, p))
+				}
+			}
+			modules, _ := t.Read(path.Join(r, ".gitmodules"))
+			for _, m := range modulePath.FindAllStringSubmatch(modules, -1) {
+				p := path.Join(r, m[1])
+				if _, err := os.Lstat(filepath.Join(t.Root, filepath.FromSlash(p), ".git")); err == nil {
+					inner[i] = append(inner[i], p)
 				}
 			}
 		}()
@@ -326,8 +348,16 @@ func (t *Tree) list() (Listing, error) {
 	if t.git && errs[0] != nil {
 		return l, errs[0]
 	}
-	for _, x := range lists {
+	for i, x := range lists {
 		paths = append(paths, x...)
+		if errs[i] != nil {
+			l.Closed = append(l.Closed, l.Repos[i])
+		}
+		for _, p := range inner[i] {
+			if visible(p) && !hidden.MatchString(p) && !skipDir.MatchString(p+"/") && !slices.Contains(l.Closed, p) {
+				l.Closed = append(l.Closed, p)
+			}
+		}
 	}
 	kinds := make(map[string]kind, len(paths))
 	keep := paths[:0]
@@ -387,10 +417,14 @@ func (t *Tree) walk(l *Listing) []string {
 		if err != nil {
 			continue
 		}
-		if left -= len(entries); left < 0 {
+		if len(entries) > left { // a folder full of data does not hide the code next to it
 			l.Partial = true
-			break
+			if left -= maxEntries / 10; left < 0 {
+				break
+			}
+			continue
 		}
+		left -= len(entries)
 		repo := false
 		for _, e := range entries {
 			repo = repo || dir != "" && e.Name() == ".git"
@@ -448,7 +482,7 @@ func (t *Tree) Grep(repos []string, word string, fold bool, indexed func(string)
 var tplDir = regexp.MustCompile(`(?:^|/)(?:templates?|views|layouts|partials|_includes|_layouts)/`)
 var skipDir = regexp.MustCompile(`(?:^|/)(?:vendor|node_modules|bower_components|dist|\.next|\.nuxt|\.svelte-kit|coverage|__pycache__|\.venv|venv|target|third_party)/|^public/(?:build|assets|plugins|css|js|fonts|vendor)/|(?:^|/)wp-(?:admin|includes)/`)
 var bundle = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|^_ide_helper|^CHANGELOG`)
-var skipName = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|\.generated\.|\.pb\.go$|^_ide_helper|^CHANGELOG`)
+var skipName = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|\.generated\.|\.pb\.(?:go|gw\.go|cc|h)$|_pb2(?:_grpc)?\.pyi?$|\.(?:g|freezed|gr|mocks)\.dart$|^zz_generated\.|^_ide_helper|^CHANGELOG`)
 
 // secretName matches files that hold credentials by convention. They are never opened.
 var secretName = regexp.MustCompile(`(?i)^\.env|\.env(?:\.|$)|^wp-config|^\.?(?:npmrc|netrc|htpasswd|pgpass|pypirc)$|^auth\.json$|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|sql|sqlite|sqlite3|db|dump|bak)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^(?:credentials?|secrets?|service[-_]?account[\w\-]*)\.(?:json|ya?ml|toml|ini|txt|md|php|py|js|ts)$`)
@@ -529,9 +563,26 @@ func (r *Reader) Read(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	b = fromUTF16(b)
 	if len(b) > MaxSize || bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {
 		return "", nil
 	}
 	b = bytes.TrimPrefix(b, []byte("\ufeff")) // a mark of Windows editors that would hide the first line
 	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
+}
+
+// fromUTF16 decodes a file that starts with the mark of UTF-16, as some Windows programs write it.
+func fromUTF16(b []byte) []byte {
+	var order binary.ByteOrder = binary.LittleEndian
+	switch {
+	case bytes.HasPrefix(b, []byte("\xfe\xff")):
+		order = binary.BigEndian
+	case !bytes.HasPrefix(b, []byte("\xff\xfe")):
+		return b
+	}
+	u := make([]uint16, len(b)/2-1)
+	for i := range u {
+		u[i] = order.Uint16(b[2*i+2:])
+	}
+	return []byte(string(utf16.Decode(u)))
 }

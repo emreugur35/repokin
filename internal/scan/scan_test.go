@@ -14,7 +14,8 @@ import (
 
 func TestWanted(t *testing.T) {
 	for _, p := range []string{".env", ".env.production", "a/.env.local", "config/prod.env", "wp-config.php", "wp-config-old.php", "credentials.json", "secrets.php",
-		"service-account-x.json", "deploy.key", "db/dump.sql", ".aws/config.py", ".npmrc", "vendor/a/b.php", "node_modules/x/i.js", "public/build/a.js", "a.min.js", "logo.png"} {
+		"service-account-x.json", "deploy.key", "db/dump.sql", ".aws/config.py", ".npmrc", "vendor/a/b.php", "node_modules/x/i.js", "public/build/a.js", "a.min.js", "logo.png",
+		"lib/order.g.dart", "lib/order.freezed.dart", "api/order_pb2.py", "api/order.pb.h", "api/v1/zz_generated.deepcopy.go"} {
 		if Wanted(p) {
 			t.Errorf("%s must not be read", p)
 		}
@@ -259,18 +260,6 @@ func TestTooWide(t *testing.T) {
 }
 
 // When git fails, the folder must not be taken for one without git: ignored files would be listed.
-func TestGitFails(t *testing.T) {
-	dir := repoWith(t, "a.go")
-	put(t, dir, ".gitignore", "private/\n")
-	put(t, dir, "private/b.go", "package b\n")
-	put(t, dir, ".git/config", "[core\n")
-	if tr, err := Open(dir); err == nil {
-		t.Errorf("opened, lists %q", names(t, tr))
-	} else if !strings.Contains(err.Error(), "bad config") {
-		t.Error(err)
-	}
-}
-
 // The settings of a repository can name any folder as its work tree.
 func TestWorkTreeElsewhere(t *testing.T) {
 	other, dir := repoWith(t, "private.go"), repoWith(t, "a.go")
@@ -394,4 +383,101 @@ func TestListWhileReplaced(t *testing.T) {
 	}
 	close(stop)
 	<-done
+}
+
+// git lists nothing of a repository inside of another one. The answer has to say so.
+func TestInnerRepositories(t *testing.T) {
+	dir, lib := repoWith(t, "a.go"), repoWith(t, "harbor.go")
+	gitIn(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "libs/har bor")
+	gitIn(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "vendor/harbor")
+	gitIn(t, dir, "clone", "-q", lib, "inner")
+	gitIn(t, dir, "worktree", "add", "-q", ".worktrees/side", "-b", "side")
+	l, err := open(t, dir).List()
+	if err != nil || strings.Join(l.Closed, ",") != "inner,libs/har bor" || len(l.Files) != 1 {
+		t.Errorf("closed %q, files %v, %v", l.Closed, l.Files, err)
+	}
+	folder := t.TempDir() // without git
+	put(t, folder, "a.go", "package a\n")
+	put(t, folder, "copy/b.go", "package a\n")
+	put(t, folder, "copy/.git", "gitdir: /nowhere/.git/modules/copy\n")
+	l, err = open(t, folder).List()
+	if err != nil || strings.Join(l.Closed, ",") != "copy" || len(l.Files) != 1 {
+		t.Errorf("closed %q, files %v, %v", l.Closed, l.Files, err)
+	}
+}
+
+// Without git nobody knows which files the repository ignores, so a repository
+// that git cannot read is no plain folder.
+func TestGitFails(t *testing.T) {
+	dir := repoWith(t, "a.go")
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	if _, err := Open(dir); err == nil || !strings.HasSuffix(err.Error(), "safe.directory "+dir) {
+		t.Errorf("another owner: %v", err)
+	}
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
+	put(t, dir, ".git/config", "[core\n")
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "bad config") {
+		t.Errorf("broken settings: %v", err)
+	}
+}
+
+// git before 2.15 stops at an option that it does not know.
+func TestOldGit(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	dir, bin := repoWith(t, "a.go"), t.TempDir()
+	put(t, dir, ".gitignore", "ignored/\n")
+	put(t, dir, "ignored/b.go", "package a\n")
+	put(t, bin, "git", "#!/bin/sh\ncase \"$1\" in --no-optional-locks) exit 129;; esac\nexec '"+real+"' \"$@\"\n")
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	if got := names(t, open(t, dir)); got != "a.go" {
+		t.Errorf("listed %q", got)
+	}
+}
+
+func TestInitAfterOpen(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "a.go", "package a\n")
+	put(t, dir, "ignored/b.go", "package a\n")
+	tr := open(t, dir)
+	if got := names(t, tr); got != "a.go ignored/b.go" {
+		t.Errorf("before: %q", got)
+	}
+	gitIn(t, dir, "init", "-q")
+	put(t, dir, ".gitignore", "ignored/\n")
+	if got := names(t, tr); got != "a.go" || !tr.IsRepo() {
+		t.Errorf("after: %q", got)
+	}
+}
+
+func TestFolderFullOfData(t *testing.T) {
+	old := maxEntries
+	defer func() { maxEntries = old }()
+	maxEntries = 20
+	dir := t.TempDir()
+	put(t, dir, "src/a.go", "package a\n")
+	for i := range 30 {
+		put(t, dir, fmt.Sprintf("data/%d.txt", i), "x")
+	}
+	l, err := open(t, dir).List()
+	if err != nil || !l.Partial || len(l.Files) != 1 {
+		t.Errorf("partial %v, files %v, %v", l.Partial, l.Files, err)
+	}
+}
+
+func TestReadsUTF16(t *testing.T) {
+	dir := repoWith(t)
+	put(t, dir, "little.cs", "\xff\xfea\x00\xfc\x00\r\x00\n\x00\x3d\xd8\x00\xde")
+	put(t, dir, "big.cs", "\xfe\xff\x00a\x00\xfc\x00\n")
+	put(t, dir, "odd.cs", "\xff\xfea\x00b")
+	put(t, dir, "mark.cs", "\xff\xfe")
+	put(t, dir, "utf32.cs", "\xff\xfe\x00\x00a\x00\x00\x00")
+	tr := open(t, dir)
+	for p, want := range map[string]string{"little.cs": "aü\n\U0001f600", "big.cs": "aü\n", "odd.cs": "a", "mark.cs": "", "utf32.cs": ""} {
+		if s, err := tr.Read(p); s != want || err != nil {
+			t.Errorf("%s: %q %v", p, s, err)
+		}
+	}
 }

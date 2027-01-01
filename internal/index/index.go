@@ -88,6 +88,7 @@ type Index struct {
 	project []scan.File // files that define import names
 	roots   []string    // folders that "@/" can stand for
 	env     graph.Env
+	place   map[string]int // order in which files are kept, only for a repository that is too large
 	built   bool
 	texts   texts
 
@@ -160,7 +161,7 @@ func (ix *Index) refresh() (int, error) {
 			todo = append(todo, f)
 		}
 	}
-	parsed := make([]*x.File, len(todo))
+	parsed := make([]cached, len(todo))
 	const batch = 16 // neighbours share a folder
 	jobs := make(chan int)
 	for range min(runtime.NumCPU(), max(1, len(todo))) {
@@ -181,12 +182,16 @@ func (ix *Index) refresh() (int, error) {
 	}
 	close(jobs)
 	wg.Wait()
-	for i, f := range todo {
-		next[f.Path] = cached{f, parsed[i]} // also when it has no text, or it would be read again every time
+	changed := 0
+	for _, c := range parsed {
+		next[c.Path] = c // also when it has no text, or it would be read again every time
+		if old, ok := ix.files[c.Path]; !ok || old != c {
+			changed++
+		}
 	}
 	roots := defaultRoots(list)
 	same := slices.Equal(project, ix.project) && slices.Equal(roots, ix.roots)
-	if ix.built && len(todo) == 0 && len(next) == len(ix.files) && head == ix.head && same {
+	if ix.built && changed == 0 && len(next) == len(ix.files) && head == ix.head && same {
 		return 0, nil
 	}
 	if !same || !ix.built {
@@ -195,20 +200,24 @@ func (ix *Index) refresh() (int, error) {
 	ix.files, ix.head, ix.commits = next, head, commits
 	ix.build()
 	ix.built = true
-	return len(todo), nil
+	return changed, nil
 }
 
-// parse reads one file. It returns nil when there is no text in it. An empty
-// Python file still counts, because it can mark a package.
-func parse(r *scan.Reader, f scan.File) *x.File {
+// parse reads one file. The result has no doc when there is no text in it. An
+// empty Python file still counts, because it can mark a package.
+func parse(r *scan.Reader, f scan.File) cached {
 	src, err := r.Read(f.Path)
-	if err != nil || src == "" && f.Size > 0 {
-		return nil
+	if err != nil {
+		f.Mtime = 0 // no date fits, so the next refresh tries again
 	}
-	return x.Parse(f.Path, src)
+	if err != nil || src == "" && f.Size > 0 {
+		return cached{f, nil}
+	}
+	return cached{f, x.Parse(f.Path, src)}
 }
 
-// limit keeps the files closest to the top when a repository is too large.
+// limit keeps code before tests, and then the files closest to the top, when a
+// repository is too large.
 func (ix *Index) limit(all []scan.File) []scan.File {
 	var code, docs []scan.File
 	for _, f := range all {
@@ -222,7 +231,18 @@ func (ix *Index) limit(all []scan.File) []scan.File {
 		if len(l) <= n {
 			return l, 0
 		}
-		sort.SliceStable(l, func(i, j int) bool { return strings.Count(l[i].Path, "/") < strings.Count(l[j].Path, "/") })
+		if ix.place == nil {
+			ix.place = map[string]int{}
+		}
+		for _, f := range l {
+			if _, ok := ix.place[f.Path]; !ok {
+				ix.place[f.Path] = strings.Count(f.Path, "/")
+				if x.IsTest(f.Path) {
+					ix.place[f.Path] += 1 << 20
+				}
+			}
+		}
+		sort.SliceStable(l, func(i, j int) bool { return ix.place[l[i].Path] < ix.place[l[j].Path] })
 		return l[:n], len(l) - n
 	}
 	code, ix.Truncated = cut(code, MaxFiles)

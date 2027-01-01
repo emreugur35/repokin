@@ -90,9 +90,9 @@ values in two languages are linked in every language. `repokin check` prints how
   generated code can be missing.
 - Search compares words. A question in words that the code never uses finds little, so the agent should
   send names it expects in the code.
-- Up to 6,000 code files and 1,500 documents. Beyond that the deepest files are left out. Files
-  above 400 kB are not read. The answer says when one of these is the case. Git submodules are not read;
-  start repokin inside them.
+- Up to 6,000 code files and 1,500 documents. Beyond that tests are left out first, then the deepest
+  files. Files above 400 kB, submodules and other repositories inside of a repository are not read. The
+  answer says when one of these is the case. For a submodule, start repokin inside it.
 - For a review or a security question use the answer as a list of places and read those files in full.
 
 ## Commands

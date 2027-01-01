@@ -11,7 +11,9 @@ work tree -> file list -> parsed files -> links -> ranking -> answer
 
 `git ls-files` gives the tracked files and the new files that git does not ignore. In a folder without
 git, repokin walks the folder and skips hidden and generated folders. A folder that holds several
-repositories works too.
+repositories works too. A repository inside of another one, such as a submodule, is only named. When git
+fails for another reason than a missing repository, the answer is its error: a walk would show files that
+the repository ignores.
 
 Every call repeats this step and compares size and modification time. Only changed files are read again.
 So the answer is right after an edit, a pull or a branch switch, and there is no index that could go

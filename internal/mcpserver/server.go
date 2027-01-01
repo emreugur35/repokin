@@ -199,7 +199,7 @@ func add[In any](s *mcp.Server, l *lazy, name, title, desc string, f func(*index
 		}()
 		ix, err := l.get()
 		if err != nil {
-			return answer(err.Error(), true), nil, nil
+			return answer(text.Mask(err.Error()), true), nil, nil
 		}
 		out, err := f(ix, in)
 		if err != nil {

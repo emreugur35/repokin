@@ -70,6 +70,9 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	if len(q) == 0 {
 		return "Give 3 to 8 English keywords, for example [\"checkout\", \"discount\", \"trial\"]."
 	}
+	if len(ix.G.Files)+len(ix.docFiles) == 0 {
+		return text.Mask(ix.Root) + " holds no file in a language that is searched here. Use grep." + ix.gapNote(true)
+	}
 	hits := ix.Search(keywords)
 	docs := ranked(ix.docs.score(q))
 	if len(hits) == 0 && len(docs) == 0 {
@@ -185,7 +188,7 @@ func (ix *Index) Gap(docs bool) string {
 			out = append(out, fmt.Sprintf("%d %s", n, what))
 		}
 	}
-	add(ix.Truncated, "code files in the deepest folders")
+	add(ix.Truncated, "code files (tests first, then the deepest folders)")
 	if docs {
 		add(ix.TruncatedDocs, "documents in the deepest folders")
 	}
@@ -199,6 +202,11 @@ func (ix *Index) Gap(docs bool) string {
 		add(n, fmt.Sprintf("files above %d kB, such as %s", scan.MaxSize/1000, large[0]))
 	} else if n > 0 {
 		out = append(out, fmt.Sprintf("%s (above %d kB)", strings.Join(large, ", "), scan.MaxSize/1000))
+	}
+	if c := ix.list.Closed; len(c) > 3 {
+		add(len(c), "git repositories inside of this folder, such as "+c[0])
+	} else if len(c) > 0 {
+		out = append(out, "the git repository "+strings.Join(c, ", "))
 	}
 	if ix.list.Partial {
 		out = append(out, "a part of this folder, which has too many files")

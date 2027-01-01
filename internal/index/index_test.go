@@ -1,12 +1,14 @@
 package index
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"repokin/internal/scan"
 	"repokin/internal/text"
 )
 
@@ -189,4 +191,48 @@ func TestBudgetAndRepeat(t *testing.T) {
 	if a, b := find(t, ix, "order", "total"), find(t, other, "order", "total"); a != b {
 		t.Errorf("two answers differ:\n%s\n---\n%s", a, b)
 	}
+}
+
+// The date of a file stays the same when it becomes readable.
+func TestReadableAgain(t *testing.T) {
+	ix := project(t, map[string]string{"a.go": "package a\n", "berth.go": "package a\n\nfunc BerthPlan() {}\n"})
+	f := filepath.Join(ix.Root, "berth.go")
+	if err := os.Chmod(f, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(f); err == nil {
+		t.Skip("this user can read everything")
+	}
+	ix, err := Open(ix.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if n, err := ix.Refresh(); err != nil || n != 2-2*i { // a file that stays closed is no change
+			t.Errorf("refresh %d: %d changed, %v", i, n, err)
+		}
+	}
+	if err := os.Chmod(f, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wants(t, find(t, ix, "BerthPlan"), "berth.go  BerthPlan 3")
+}
+
+func TestLimitKeepsCode(t *testing.T) {
+	var all []scan.File
+	for i := range MaxFiles {
+		all = append(all, scan.File{Path: fmt.Sprintf("tests/a%d_test.go", i)})
+	}
+	all = append(all, scan.File{Path: "src/main/shop/orders/total.go"})
+	ix := &Index{}
+	if l := ix.limit(all); len(l) != MaxFiles || l[0].Path != "src/main/shop/orders/total.go" || ix.Truncated != 1 {
+		t.Errorf("%d files, %d left out, first %v", len(l), ix.Truncated, l[0])
+	}
+}
+
+func TestSaysWhatIsMissing(t *testing.T) {
+	ix := project(t, map[string]string{"main.tf": "x = 1\n"})
+	wants(t, find(t, ix, "berth plan"), "holds no file in a language that is searched here")
+	repo{t, ix.Root}.git("clone", "-q", ix.Root, "inner")
+	wants(t, find(t, ix, "berth plan"), "Not indexed: the git repository inner.")
 }
