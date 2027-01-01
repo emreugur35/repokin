@@ -158,7 +158,7 @@ func parseJS(f *File, src string) {
 			f.Syms = append(f.Syms, Symbol{name, "func", "", i + 1, e})
 		}
 	}
-	jsStrings(f, code)
+	jsStrings(f, code, bare)
 }
 
 // longHead is how far the parameters of a function are read.
@@ -253,8 +253,8 @@ func shallowest(lines []string, y Symbol) string {
 }
 
 // jsStrings collects imports, URLs and route names. It looks at every string
-// once and decides by the text in front of it.
-func jsStrings(f *File, s string) {
+// once and decides by the text in front of it. In bare the strings are blank.
+func jsStrings(f *File, s, bare string) {
 	for i := 0; i < len(s); i++ {
 		q := s[i]
 		if q != '\'' && q != '"' && q != '`' || i+1 == len(s) {
@@ -263,7 +263,9 @@ func jsStrings(f *File, s string) {
 		k := before(s, i)
 		fn, call := "", k >= 0 && s[k] == '('
 		if call {
-			fn = s[wordBefore(s, k):k]
+			if fn = s[wordBefore(s, k):k]; fn == "mock" { // vi.mock('./order') and jest.mock
+				fn = "require"
+			}
 		} else if k >= 0 {
 			fn = s[wordBefore(s, k+1) : k+1]
 		}
@@ -300,7 +302,9 @@ func jsStrings(f *File, s string) {
 			if strings.Trim(str, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == "" {
 				f.Refs = append(f.Refs, Ref{Kind: RouteName, Name: str})
 			}
-		case strings.ContainsAny(str, " (){};,<>=+*?|&") || str[0] < '#': // text between two other strings
+		case strings.ContainsAny(str, " {};,<>*|") || str[0] < '#': // text between two other strings
+		case strings.ContainsAny(str, "()=+?&") && strings.IndexByte("./@~$", str[0]) < 0: // but "./(shop)/+page.svelte" is a path
+		case bare[k] != s[k]: // an import in a template string is an example or a test
 		case fn != "require" || call:
 			f.Refs = append(f.Refs, Ref{Kind: Module, Name: str})
 		}

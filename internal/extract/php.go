@@ -104,7 +104,8 @@ func parsePHP(f *File, src string) {
 	}
 
 	imported := map[string]string{}
-	for _, m := range near(phpUse, bare, 4000, "\nuse ", "\nuse\t") {
+	uses := near(phpUse, bare, 4000, "\nuse ", "\nuse\t")
+	for _, m := range uses {
 		for _, u := range splitUse(group(bare, m, 1)) {
 			imported[u.alias] = u.name
 			f.Refs = append(f.Refs, Ref{Kind: Class, Name: u.name})
@@ -115,14 +116,23 @@ func parsePHP(f *File, src string) {
 		if m[0] > 0 && (word(bare[m[0]-1]) || bare[m[0]-1] == '$' || bare[m[0]-1] == '\\') || strings.TrimPrefix(n, "\\") == f.Namespace {
 			continue
 		}
+		for len(uses) > 0 && uses[0][1] <= m[0] {
+			uses = uses[1:]
+		}
+		if len(uses) > 0 && uses[0][0] <= m[0] {
+			continue // handled above
+		}
+		if e := m[1]; e < len(bare) && (bare[e] == '{' || strings.HasPrefix(bare[e:], "\\{")) {
+			continue // grouped use
+		}
 		if n[0] != '\\' { // relative to an import or to the namespace
 			head, rest, _ := strings.Cut(n, "\\")
 			if base, ok := imported[head]; ok {
 				n = base + "\\" + rest
+			} else if f.Namespace != "" {
+				f.Refs = append(f.Refs, Ref{Class, n, "maybe"}) // an indented import
+				n = f.Namespace + "\\" + n
 			}
-		}
-		if e := m[1]; e < len(bare) && (bare[e] == '{' || strings.HasPrefix(bare[e:], "\\{")) {
-			continue // grouped use, handled above
 		}
 		f.Refs = append(f.Refs, Ref{Kind: Class, Name: strings.TrimPrefix(n, "\\")})
 	}
@@ -228,6 +238,16 @@ func phpStrings(f *File, s string) {
 		j := i + 1
 		for j < len(s) && pathChar(s[j]) {
 			j++
+		}
+		if j < len(s) && s[j] == '\\' { // 'App\Models\Order' or "App\\Models\\Order::total"
+			for j < len(s) && (ascii(s[j]) || s[j] == '\\') {
+				j++
+			}
+			n := strings.TrimPrefix(strings.ReplaceAll(s[i+1:j], `\\`, `\`), `\`)
+			if n != "" && n[0] >= 'A' && n[0] <= 'Z' && j < len(s) && (s[j] == s[i] || s[j] == ':') {
+				f.Refs = append(f.Refs, Ref{Class, n, "maybe"})
+			}
+			continue
 		}
 		if j == i+1 {
 			continue

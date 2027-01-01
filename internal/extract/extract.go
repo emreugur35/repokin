@@ -50,7 +50,7 @@ const (
 type Ref struct {
 	Kind RefKind
 	Name string
-	Verb string // HTTP verb for URL references
+	Verb string // HTTP verb for URL references; "maybe" for a class name that is a guess
 }
 
 // Route is one URL of the application and what answers it.

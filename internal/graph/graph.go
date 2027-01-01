@@ -110,7 +110,6 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 	class := map[string]int{}         // lower-case FQCN to file
 	ns := map[string]map[string]int{} // namespace to class name to file
 	short := map[string]int{}         // class name to file, -1 when ambiguous
-	roots := map[string]bool{}        // first namespace segment declared here
 	view := map[string]int{}          // dotted view name to file
 	comp := map[string]int{}          // blade component name to file
 	page := map[string]int{}          // Inertia page name to file
@@ -127,9 +126,6 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 			} else {
 				short[c] = i
 			}
-		}
-		if f.Namespace != "" {
-			roots[strings.SplitN(f.Namespace, "\\", 2)[0]] = true
 		}
 		if f.Lang == "blade" {
 			if k := strings.Index(f.Path, "resources/views/"); k >= 0 {
@@ -182,7 +178,7 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 			case r.View != "":
 				t, isPage = get(view, viewName(r.View)), true
 			}
-			if t < 0 {
+			if t < 0 || r.Self && f.Test { // the routes of a test are its own
 				continue
 			}
 			rel := Route
@@ -280,7 +276,8 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 			switch r.Kind {
 			case x.Class:
 				t := get(class, strings.ToLower(r.Name))
-				own := roots[strings.SplitN(r.Name, "\\", 2)[0]]
+				k := strings.LastIndexByte(r.Name, '\\')
+				own := r.Verb == "" && (t >= 0 || k > 0 && ns[r.Name[:k]] != nil) // a library can share the first part
 				if f.Lang != "php" && f.Lang != "blade" {
 					own = false
 					for n := r.Name; ; { // a member is a.b.Class.member
@@ -344,7 +341,17 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 				}
 				add(rel, i, t, r.Name)
 			case x.View, x.MaybeView:
-				if f.Lang != "php" && f.Lang != "blade" {
+				if f.Lang == "py" { // a name in a string is a template only below a folder of templates
+					add(Include, i, res.rooted(f.Path, r.Name), r.Name)
+					continue
+				} else if f.Lang == "template" {
+					n := r.Name
+					if k := strings.LastIndex("/"+dir, "/views/"); k >= 0 && !strings.Contains(n, "/") {
+						n = path.Join(dir[k+len("views/"):], n)
+					}
+					add(Include, i, res.template(n), r.Name)
+					continue
+				} else if f.Lang != "php" && f.Lang != "blade" {
 					add(Render, i, res.template(r.Name), r.Name)
 					continue
 				}
@@ -407,11 +414,15 @@ func Build(files []*x.File, env Env, commits [][]string) *Graph {
 			case x.RustPath:
 				add(Import, i, res.rust(f.Path, r.Name), r.Name)
 			case x.Type:
+				t := res.typed(f.Lang, r.Name)
+				if t >= 0 && slices.Contains(f.Types, r.Name) {
+					continue // its own
+				}
 				rel := SameNS
 				if test {
 					rel = Tests
 				}
-				add(rel, i, res.typed(f.Lang, r.Name), r.Name)
+				add(rel, i, t, r.Name)
 			}
 		}
 	}
@@ -593,12 +604,12 @@ func module(by map[string]int, dir, n string, env Env) (t int, internal bool) {
 	}
 	for _, b := range bases {
 		for _, e := range jsTry {
-			if i, ok := by[b+e]; ok {
+			if i, ok := by[strings.TrimPrefix(b+e, "./")]; ok { // "../" can be the root
 				return i, true
 			}
 		}
 		if s, ok := strings.CutSuffix(b, ".js"); ok { // TypeScript sources are imported as .js
-			for _, e := range [...]string{".ts", ".tsx"} {
+			for _, e := range [...]string{".ts", ".tsx", ".d.ts"} {
 				if i, ok := by[s+e]; ok {
 					return i, true
 				}

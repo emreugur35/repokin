@@ -46,7 +46,8 @@ a file makes the extractor fail, its words still count, and `repokin check` name
 
 `internal/graph` resolves the references to files, with one resolver per language family: module paths
 from `go.mod`, prefixes from `tsconfig.json`, package names of a workspace, Laravel and Inertia
-conventions, Python packages with re-exports, Rust modules and crate names from `Cargo.toml`, C includes,
+conventions, Python packages with re-exports, modules and templates that Django settings and views name in
+strings, partials and associations of Rails, Rust modules and crate names from `Cargo.toml`, C includes,
 and so on. Outside of PHP and JavaScript a link counts more when the file uses the other one
 often than when it names it once.
 

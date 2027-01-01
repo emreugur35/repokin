@@ -156,6 +156,55 @@ func TestOnlyTrueLinks(t *testing.T) {
 			"main.go":             "package main\n\nimport store \"example.com/shop/go-store\"\n\nfunc main() {\n\tstore.Open()\n\tstore.Find()\n\tvar f interface{ Close() }\n\tf.Close()\n}\n",
 			"go-store/closing.go": "package store\n\nfunc b(f interface{ Close() }) { f.Close() }\n",
 		}, "main.go -> go-store/find.go, main.go -> go-store/open.go"},
+		{"javascript, the root, folders of routes and imports in a text", map[string]string{
+			"index.js":                       "module.exports = 1\n",
+			"test/app.js":                    "const shop = require('../')\n",
+			"test/note.js":                   "vi.mock('../src/note.js', () => ({}))\n",
+			"src/note.ts":                    "export const note = 1\n",
+			"src/order.d.ts":                 "export type Order = number\n",
+			"src/routes/(shop)/+server.ts":   "export const GET = 1\n",
+			"src/routes/(shop)/[id]/card.ts": "import { GET } from '../+server'\nimport type { Order } from '../../../order.js'\n",
+			"src/routes/+page.ts":            "import { card } from './(shop)/[id]/card.js'\nimport text from '../note.ts?raw'\n",
+			"src/generate.ts":                "const example = `\nimport { note } from './note'\n`\n",
+		}, "src/routes/(shop)/[id]/card.ts -> src/order.d.ts, src/routes/(shop)/[id]/card.ts -> src/routes/(shop)/+server.ts, src/routes/+page.ts -> src/note.ts, src/routes/+page.ts -> src/routes/(shop)/[id]/card.ts, test/app.js -> index.js, test/note.js -> src/note.ts"},
+		{"php, class names in strings and relative to the namespace", map[string]string{
+			"src/Shop.php":        "<?php\nnamespace Shop;\n\nuse Shop\\Clock\\Clock;\n\nclass Shop {\n    function a() { return new Pay\\Card(Pay\\Cash::class); }\n}\n",
+			"src/Pay/Card.php":    "<?php\nnamespace Shop\\Pay;\n\nclass Card {}\n",
+			"src/Pay/Cash.php":    "<?php\nnamespace Shop\\Pay;\n\nuse Shop\\Shop;\nuse Shop\\Order\\Order;\n\nclass Cash { function a(Shop $s, Order $o) {} }\n",
+			"src/Order/Order.php": "<?php\nnamespace Shop\\Order;\n\nclass Order {}\n",
+			"config/shop.php":     "<?php\nreturn ['a' => 'Shop\\Order\\Order', \"b\" => \"Shop\\\\Pay\\\\Card::pay\", 'c' => 'Shop\\Order\\None'];\n",
+		}, "config/shop.php -> src/Order/Order.php, config/shop.php -> src/Pay/Card.php, src/Pay/Cash.php -> src/Order/Order.php, src/Pay/Cash.php -> src/Shop.php, src/Shop.php -> src/Pay/Card.php, src/Shop.php -> src/Pay/Cash.php"},
+		{"python, modules and templates in strings", map[string]string{
+			"shop/__init__.py":                 "",
+			"shop/settings.py":                 "URLS = \"shop.orders.urls\"\nUSER = \"shop.orders.models.User\"\nNAME = \"user.email\"\nAPPS = [\"shop.orders\"]\n",
+			"shop/user.py":                     "email = 1\n",
+			"shop/orders/__init__.py":          "",
+			"shop/orders/urls.py":              "a = 1\n",
+			"shop/orders/models.py":            "class User:\n    pass\n",
+			"shop/orders/views.py":             "class List:\n    template_name = \"orders/list.html\"\n    mail = text(\"mail.html\")\n",
+			"shop/orders/templates/mail.html":  "hello\n",
+			"user.py":                          "email = 1\n",
+			"docs/app/templates/start.html":    "{% extends 'base.html' %}\n",
+			"templates/base.html":              "{% load static %}<script src=\"{% static 'js/order.js' %}\"></script>\n",
+			"templates/orders/list.html":       "{% extends 'base.html' %}\n",
+			"templates/mails/orders/base.html": "hello\n",
+			"static/js/order.js":               "go()\n",
+			"tool.py":                          "page = \"start.html\"\n",
+			"tests/test_orders.py":             "@patch(\"shop.orders.models.User.save\")\ndef test_a(client):\n    client.get(\"/orders\")\n",
+			"tests/test_routes.py":             "@app.route(\"/orders\")\ndef orders():\n    pass\n",
+		}, "docs/app/templates/start.html -> templates/base.html, shop/orders/views.py -> shop/orders/templates/mail.html, shop/orders/views.py -> templates/orders/list.html, shop/settings.py -> shop/orders/models.py, shop/settings.py -> shop/orders/urls.py, templates/base.html -> static/js/order.js, templates/orders/list.html -> templates/base.html, tests/test_orders.py -> shop/orders/models.py"},
+		{"ruby, partials, associations and a class with the same name in a migration", map[string]string{
+			"app/models/order_line.rb":        "class OrderLine < Base\n  belongs_to :category\nend\n",
+			"app/models/category.rb":          "class Category < Base\n  has_many :order_lines, dependent: :destroy\nend\n",
+			"db/migrate/1_add_category.rb":    "class AddCategory < Migration\n  class Category < Base\n  end\n\n  def up\n    Category.all\n  end\nend\n",
+			"app/models/cart.rb":              "class Cart\n  def a\n    Category.first\n  end\nend\n",
+			"app/views/orders/show.html.erb":  "<%= render \"line\", a: 1 %>\n<%= render partial: \"shared/menu\" %>\n",
+			"app/views/orders/_line.html.erb": "a\n",
+			"app/views/carts/_line.html.erb":  "a\n",
+			"app/views/shared/_menu.html.erb": "a\n",
+			"docs/_layouts/page.html":         "{%- include nav/top.html a=1 %}\n",
+			"docs/_includes/nav/top.html":     "a\n",
+		}, "app/models/cart.rb -> app/models/category.rb, app/models/category.rb -> app/models/order_line.rb, app/models/order_line.rb -> app/models/category.rb, app/views/orders/show.html.erb -> app/views/orders/_line.html.erb, app/views/orders/show.html.erb -> app/views/shared/_menu.html.erb, docs/_layouts/page.html -> docs/_includes/nav/top.html"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ix := project(t, c.files)
@@ -174,6 +223,9 @@ func TestOnlyTrueLinks(t *testing.T) {
 			sort.Strings(all)
 			if s := strings.Join(all, ", "); s != c.links {
 				t.Errorf("links\n%s\nwant\n%s", s, c.links)
+			}
+			if len(ix.G.Missing) > 0 {
+				t.Errorf("not found %v", ix.G.Missing)
 			}
 		})
 	}

@@ -31,6 +31,7 @@ var (
 	rustBody   = regexp.MustCompile(`(?m)^[ \t]*(?:pub(?:\([a-z: ]+\))?\s+)?mod\s+\w+\s*\{`)
 	rustPath   = regexp.MustCompile(`\b(?:crate|super|self)(?:::\w+)+`)
 	rubyReq    = regexp.MustCompile(`(?m)^\s*(require_relative|require|load)\s*\(?\s*["']([\w./\-]+)["']`)
+	rubyHas    = regexp.MustCompile(`(?m)^\s*(belongs_to|has_one|has_many|has_and_belongs_to_many)\s+:(\w+)`)
 	dartImport = regexp.MustCompile(`(?m)^\s*(?:import|export|part)\s+["']([^"'\n]+)["']`)
 	luaRequire = regexp.MustCompile(`\brequire\s*\(?\s*["']([\w./\-]+)["']`)
 	shSource   = regexp.MustCompile(`(?m)(?:^|[;&|]|\bthen|\bdo)[ \t]*(?:source|\.|bash|sh|exec)[ \t]+["']?([^\s"';&|]+)`)
@@ -38,7 +39,8 @@ var (
 	shFunc     = regexp.MustCompile(`(?m)^([ \t]*)(?:function[ \t]+)?([\w\-:]+)[ \t]*\(\)`)
 	cssImport  = regexp.MustCompile(`@(?:import|use|forward)\s+(?:url\(\s*)?["']([^"'\n]+)["']`)
 	protoImp   = regexp.MustCompile(`(?m)^\s*import\s+(?:public\s+|weak\s+)?"([^"\n]+)"`)
-	tplInclude = regexp.MustCompile(`\{%-?\s*(?:include|extends|import|from|embed|use)\s+["']([^"'\n]+)["']|\{\{-?\s*template\s+"([^"\n]+)"`)
+	tplInclude = regexp.MustCompile(`\{%-?\s*(?:(?:include|extends|import|from|embed|use|static)\s+["']([^"'\n]+)["']|include\s+([\w./\-]+\.\w+))|\{\{-?\s*template\s+"([^"\n]+)"`)
+	erbRender  = regexp.MustCompile(`\brender[ (]+(?::?(?:partial|template)(?:\s*=>|:)\s*)?["']([\w./\-]+)["']`)
 	springMap  = regexp.MustCompile(`@(Get|Post|Put|Patch|Delete|Request)Mapping\s*(?:\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*"([^"\n]*)")?`)
 	tplString  = regexp.MustCompile(`"([\w\-]+(?:/[\w\-]+)+)"`)
 	implFor    = regexp.MustCompile(`^[^{;]*?\sfor\s+(?:&?(?:'\w+\s+)?(?:mut\s+)?)?(?:\w+::)*(\w+)`)
@@ -282,7 +284,12 @@ func parseOther(f *File, src string) {
 			f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1)})
 		}
 		for _, m := range near(tplInclude, code, 200, "{%", "{{") {
-			f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1) + group(code, m, 2)})
+			f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1) + group(code, m, 2) + group(code, m, 3)})
+		}
+		if strings.HasSuffix(f.Path, ".erb") {
+			for _, m := range near(erbRender, code, 200, "render") {
+				f.Refs = append(f.Refs, Ref{Kind: View, Name: group(code, m, 1)})
+			}
 		}
 		return
 	}
@@ -1052,6 +1059,9 @@ func otherRefs(f *File, code, bare string, match map[int]int) {
 	names := func(k RefKind) {
 		seen := map[string]bool{}
 		capitals(bare, func(from, to int) {
+			if f.Lang == "ruby" && (strings.HasSuffix(bare[:from], "module ") || strings.HasSuffix(bare[:from], "class ")) {
+				return // opens it, and does not use it
+			}
 			if n := bare[from:to]; !seen[n] && strings.ContainsAny(n, "abcdefghijklmnopqrstuvwxyz") {
 				seen[n] = true
 				add(k, n)
@@ -1154,6 +1164,23 @@ func otherRefs(f *File, code, bare string, match map[int]int) {
 			add(Include, strings.TrimSuffix(n, ".rb")+".rb")
 		}
 		names(Type)
+		for _, m := range near(rubyHas, code, 200, "belongs_to ", "has_one ", "has_many ", "_to_many ") {
+			n := group(code, m, 2)
+			if strings.HasSuffix(group(code, m, 1), "many") { // has_many :order_lines is about OrderLine
+				if s, ok := strings.CutSuffix(n, "ies"); ok {
+					n = s + "y"
+				} else {
+					n = strings.TrimSuffix(n, "s")
+				}
+			}
+			class := ""
+			for _, w := range strings.Split(n, "_") {
+				if w != "" {
+					class += strings.ToUpper(w[:1]) + w[1:]
+				}
+			}
+			add(Type, class)
+		}
 	case "dart":
 		for _, m := range near(dartImport, code, 200, "import", "export", "part") {
 			n := group(code, m, 1)

@@ -70,12 +70,16 @@ func newResolver(g *Graph, env Env, bySuffix map[string][]int) *resolver {
 				}
 			}
 		case "ruby", "swift", "elixir":
-			m := r.types[f.Lang]
-			if m == nil {
-				m = map[string]int{}
-				r.types[f.Lang] = m
-			}
 			for _, n := range f.Types {
+				k := f.Lang
+				if named(f, n) {
+					k += " named"
+				}
+				m := r.types[k]
+				if m == nil {
+					m = map[string]int{}
+					r.types[k] = m
+				}
 				if o, ok := m[n]; ok && o != i {
 					m[n] = -1
 				} else {
@@ -98,6 +102,13 @@ func newResolver(g *Graph, env Env, bySuffix map[string][]int) *resolver {
 		}
 	}
 	return r
+}
+
+// named reports whether a file has the name of a type: in Ruby order_line.rb holds
+// OrderLine, also when a migration or a benchmark has a class with the same name.
+func named(f *x.File, n string) bool {
+	b := path.Base(f.Path)
+	return f.Lang == "ruby" && strings.EqualFold(strings.ReplaceAll(strings.TrimSuffix(b, path.Ext(b)), "_", ""), n)
 }
 
 // goDir returns the folder of an import path inside this repository.
@@ -194,7 +205,10 @@ func (r *resolver) goFile(i int, add func(Rel, int, int, string)) {
 // python resolves "pkg.mod#name". The folder that a module path starts from is
 // unknown, so the file itself, its parents and then every folder are tried.
 func (r *resolver) python(from, ref string) (t int, internal bool) {
-	mod, name, _ := strings.Cut(ref, "#")
+	mod, name, ok := strings.Cut(ref, "#")
+	if !ok {
+		return r.pyName(from, ref), false
+	}
 	dir := path.Dir(from)
 	dots := len(mod) - len(strings.TrimLeft(mod, "."))
 	rest := strings.ReplaceAll(mod[dots:], ".", "/")
@@ -247,6 +261,23 @@ func (r *resolver) python(from, ref string) (t int, internal bool) {
 		}
 	}
 	return -1, false
+}
+
+// pyName resolves a module or a member of it that is named in a string, as settings
+// and mocks do: "shop.orders.Order.total". The last parts can be anything.
+func (r *resolver) pyName(from, n string) int {
+	for k := strings.LastIndexByte(n, '.'); k > 0; k = strings.LastIndexByte(n, '.') {
+		t, _ := r.python(from, n[:k]+"#"+n[k+1:])
+		if t >= 0 {
+			p := r.g.Files[t]
+			if len(p.Syms) == 0 || !strings.Contains(n[:k], ".") && !strings.Contains(p.Path, n[:k]+"/"+n[k+1:]) {
+				return -1 // "user.email" is not about user.py
+			}
+			return t
+		}
+		n = n[:k]
+	}
+	return -1
 }
 
 // reexport follows "from .mod import Name" in the __init__.py of a package.
@@ -355,7 +386,31 @@ func (r *resolver) include(from, n string) int {
 			return i
 		}
 	}
-	c := r.bySuffix[path.Clean(strings.TrimLeft(n, "./"))]
+	if i := r.rooted(from, n); i >= 0 {
+		return i
+	}
+	return r.closest(from, r.bySuffix[path.Clean(strings.TrimLeft(n, "./"))])
+}
+
+// rooted finds a template by its path below a folder of templates. A name without a
+// folder, such as index.html, says nothing about another part of the repository.
+func (r *resolver) rooted(from, n string) int {
+	var c []int
+	for _, i := range r.bySuffix[n] {
+		f := r.g.Files[i]
+		root := strings.TrimSuffix(f.Path, n)
+		if d := path.Base(root); f.Lang != "template" || d != "templates" && d != "views" && d != "_includes" {
+			continue
+		}
+		if strings.Contains(n, "/") || root == "templates/" || common(from, f.Path) > 0 {
+			c = append(c, i)
+		}
+	}
+	return r.closest(from, c)
+}
+
+// closest returns the file that shares most folders with from.
+func (r *resolver) closest(from string, c []int) int {
 	if len(c) == 1 {
 		return c[0]
 	}
@@ -414,6 +469,9 @@ func (r *resolver) rails(add func(Rel, int, int, string)) {
 // name in front of a dot counts, as in Shop.Orders.create.
 func (r *resolver) typed(lang, name string) int {
 	for {
+		if i, ok := r.types[lang+" named"][name]; ok {
+			return i
+		}
 		if i, ok := r.types[lang][name]; ok {
 			return i
 		}

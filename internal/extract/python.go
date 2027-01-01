@@ -99,10 +99,37 @@ func parsePython(f *File, src string) {
 	for _, m := range near(pyTpl, code, 200, "render", "get_template", "TemplateResponse") {
 		f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1)})
 	}
+	pyStrings(f, code)
 	if f.Test {
 		for _, m := range near(pyURL, code, 200, ".get", ".post", ".put", ".patch", ".delete") {
 			f.Refs = append(f.Refs, Ref{URL, pyVar.ReplaceAllString(group(code, m, 2), "1"), group(code, m, 1)})
 		}
+	}
+}
+
+// pyStrings collects the strings that name a template or a module: "orders/list.html",
+// "shop.orders.total". Settings, class-based views and mocks write them like that.
+func pyStrings(f *File, s string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\'' && s[i] != '"' {
+			continue
+		}
+		j, dot := i+1, false
+		for j < len(s) && (ascii(s[j]) || s[j] == '.' || s[j] == '/' || s[j] == '-') {
+			dot = dot || s[j] == '.'
+			j++
+		}
+		if !dot || j == len(s) || s[j] != s[i] {
+			continue
+		}
+		if n := s[i+1 : j]; strings.HasSuffix(n, ".html") {
+			if !f.Test {
+				f.Refs = append(f.Refs, Ref{Kind: MaybeView, Name: n})
+			}
+		} else if (letter(n[0]) || n[0] == '_') && names(n) && strings.IndexByte(n, '-') < 0 && strings.Count(n, ".") < 9 {
+			f.Refs = append(f.Refs, Ref{Kind: PyModule, Name: n})
+		}
+		i = j
 	}
 }
 
