@@ -87,11 +87,16 @@ func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part
 		if n == 0 {
 			limit = firstTokens
 		}
-		if overlaps(shown[c.i], c.part) || lines == nil || c.to > len(lines) || !p.excerpt(f, c.name, lines, c.from, c.to, limit) {
+		if overlaps(shown[c.i], c.part) || lines == nil || c.to > len(lines) {
+			continue
+		}
+		to := p.excerpt(f, c.name+c.in, lines, c.from, c.to, limit)
+		if to == 0 {
 			continue
 		}
 		any = true
 		n++
+		c.to = to // the rest was cut
 		shown[c.i] = append(shown[c.i], c.part)
 		if c.name != "" {
 			p.helpers(f, lines, c.part, q)
@@ -105,13 +110,16 @@ func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part
 func (p *page) helpers(f *x.File, lines []string, c part, q []string) {
 	used := map[string]bool{}
 	for i := c.from; i <= min(c.to, len(lines)); i++ {
+		if comment(f.Lang, lines[i-1]) {
+			continue
+		}
 		for _, w := range strings.FieldsFunc(lines[i-1], func(r rune) bool { return r > 0x7f || !wordChar(r) }) {
 			used[w] = true
 		}
 	}
 	var all []x.Symbol
 	for _, y := range f.Syms {
-		if used[y.Name] && y.Start <= len(lines) && y.Kind != "class" && (y.Start > c.to || y.End < c.from) && len(text.Split(y.Name)) > 1 {
+		if used[y.Name] && y.Name != c.name && y.Start <= len(lines) && y.Kind != "class" && (y.Start > c.to || y.End < c.from) && len(text.Split(y.Name)) > 1 {
 			all = append(all, y)
 		}
 	}
@@ -122,16 +130,27 @@ func (p *page) helpers(f *x.File, lines []string, c part, q []string) {
 		return matches(y.Name, q)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return place(all[i]) > place(all[j]) })
-	var out []string
-	for _, y := range all[:min(8, len(all))] {
+	var at, what []string
+	for _, y := range all {
+		s := text.Mask(y.Name)
 		if y.Start == y.End && y.Kind == "const" {
-			out = append(out, fmt.Sprintf("%d %s", y.Start, cutLine(maskFor(f.Lang, lines, y.Start-1))))
+			s = cutLine(maskFor(f.Lang, lines, y.Start-1))
+		} else if k := slices.Index(what, s); k >= 0 { // overloads
+			if strings.Count(at[k], ",") < 3 {
+				at[k] += "," + span(y.Start, y.End)
+			}
 			continue
 		}
-		out = append(out, span(y.Start, y.End)+" "+text.Mask(y.Name))
+		if len(what) == 8 {
+			break
+		}
+		at, what = append(at, span(y.Start, y.End)), append(what, s)
 	}
-	if len(out) > 0 {
-		p.put("used above, same file: " + strings.Join(out, " | "))
+	for k := range what {
+		what[k] = at[k] + " " + what[k]
+	}
+	if len(what) > 0 {
+		p.put("used above, same file: " + strings.Join(what, " | "))
 	}
 }
 
@@ -150,7 +169,7 @@ func matches(name string, q []string) int {
 // the sections that fit best and where the others start.
 func (ix *Index) document(p *page, f *x.File, lines []string, q []string, whole int) bool {
 	if text.Tokens(strings.Join(lines, "\n"))+2*len(lines) <= whole {
-		return p.excerpt(f, "", lines, 1, len(lines), whole+200)
+		return p.excerpt(f, "", lines, 1, len(lines), whole+200) > 0
 	}
 	all := sections(lines)
 	ix.rate(all, lines, q)
@@ -178,11 +197,15 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string, whole 
 	for k, s := range all {
 		switch {
 		case k == 0:
-			any = p.excerpt(f, "", lines, s.from, s.to, openTokens)
+			any = p.excerpt(f, "", lines, s.from, s.to, openTokens) > 0
 		case show[k] && size(s, 1<<20) > docTokens:
-			any = p.excerpt(f, s.name, lines, ix.start(lines, s, q), s.to, docTokens) || any
+			at, name := ix.start(lines, s, q), s.name
+			if at > s.from {
+				name += inPart(s.from, s.to)
+			}
+			any = p.excerpt(f, name, lines, at, s.to, docTokens) > 0 || any
 		case show[k]:
-			any = p.excerpt(f, "", lines, s.from, s.to, docTokens) || any
+			any = p.excerpt(f, "", lines, s.from, s.to, docTokens) > 0 || any
 		case len(rest) < 15:
 			rest = append(rest, span(s.from, s.to)+" "+s.name)
 		}
@@ -247,7 +270,8 @@ func keyFile(lines []string) bool {
 }
 
 // excerpt adds numbered lines of one file, as many as fit the limit and the page.
-func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit int) bool {
+// It returns the last one, or 0 when nothing was added.
+func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit int) int {
 	head := "\n== " + text.Mask(f.Path) + " "
 	high := maxLines
 	if limit == firstTokens {
@@ -274,7 +298,7 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 		last = i
 	}
 	if last-from < min(3, to-from) {
-		return false // too little to be of use
+		return 0 // too little to be of use
 	}
 	head += span(from, last)
 	if last < to {
@@ -283,7 +307,10 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 	if name != "" {
 		head += " " + text.Mask(name)
 	}
-	return p.put(head + "\n" + strings.TrimSuffix(b.String(), "\n"))
+	if !p.put(head + "\n" + strings.TrimSuffix(b.String(), "\n")) {
+		return 0
+	}
+	return last
 }
 
 // maskFor hides credentials in line i without hiding ordinary expressions in program

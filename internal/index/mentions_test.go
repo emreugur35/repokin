@@ -56,7 +56,7 @@ func TestOptionInSeveralFiles(t *testing.T) {
 func TestNumberInSeveralFiles(t *testing.T) {
 	_, ix := harbor(t)
 	s := find(t, ix, "free trial", "5 routes")
-	wants(t, s, "lines with 5 near the topic", "PREVIEW_LIMIT is set in app/Models/User.php:6 and resources/js/Lib/limits.ts:1 (change all)", "1 export const text = 'The trial has 5 routes';")
+	wants(t, s, "lines with 5 near the topic", "PREVIEW_LIMIT is set in app/Models/User.php:6 and resources/js/Lib/limits.ts:1 (separate values, check each)", "1 export const text = 'The trial has 5 routes';")
 	if strings.Contains(s, "gives the same lines") {
 		t.Errorf("a grep for a number gives more lines than the answer:\n%s", s)
 	}
@@ -195,4 +195,98 @@ func TestSameConstantWithItsOwnValue(t *testing.T) {
 			t.Errorf("%s: %v", s, !want)
 		}
 	}
+}
+
+// The line numbers next to a user must show where it uses the file, and not
+// where a variable or a comment has the same word.
+func TestLinesNextToUsers(t *testing.T) {
+	ix := project(t, map[string]string{
+		"go.mod":            "module shop\n\ngo 1.24\n",
+		"web/server.go":     "package web\n\ntype Server struct{}\n\nfunc (s *Server) Listen() {}\n\nfunc helper() {}\n",
+		"web/app.go":        "package web\n\n// run starts the server.\nfunc run() {\n\tserver := 1\n\t_ = server\n\ts := Server{}\n\ts.Listen()\n}\n",
+		"lib/order.py":      "class Order:\n    def total(self):\n        return 1\n\n\ndef load_order(key):\n    return Order()\n",
+		"lib/page.py":       "from lib.order import (\n    load_order,\n)\n\n\ndef page(order):\n    # load_order is slow\n    return load_order(order)\n",
+		"js/price.ts":       "export function formatPrice(n: number) {\n  return n\n}\nexport function save() {\n  return 1\n}\n",
+		"js/cart.ts":        "import { formatPrice } from './price'\n\nfunction save() {\n  return formatPrice(1)\n}\nsave()\n",
+		"include/buffer.h":  "#ifndef BUFFER_H\nstruct ring_buffer {\n  int n;\n};\n#endif\n",
+		"include/stream.cc": "#include \"buffer.h\"\n// the buffer is small\nint buffer = 1;\nring_buffer b;\n",
+	})
+	for file, want := range map[string]string{"web/server.go": "  web/app.go:7\n", "lib/order.py": "  lib/page.py:8\n", "js/price.ts": "  js/cart.ts:4\n", "include/buffer.h": "  include/stream.cc:4  includes\n"} {
+		s, err := ix.Related(file, "", 0)
+		if err != nil || !strings.Contains(s, want) {
+			t.Errorf("%s: missing %q %v\n%s", file, want, err, s)
+		}
+	}
+}
+
+// "uses f :12" names a line that uses f of the other file: not the own function
+// with that name, not a comment, and not the same name twice.
+func TestUsesOfAnotherFile(t *testing.T) {
+	ix := project(t, map[string]string{
+		"lib/refund.py": "def refund_order(x):\n    return x\n\n\ndef refund_invoice(x):\n    return x\n",
+		"lib/shop.py":   "from lib.refund import refund_invoice\n\n\ndef refund_order(x):\n    # like refund_invoice\n    return refund_invoice(x)\n",
+	})
+	s := find(t, ix, "refund", "order", "invoice")
+	wants(t, s, "uses refund_invoice :6")
+	if strings.Contains(s, "uses refund_order") || strings.Contains(s, ":5") {
+		t.Errorf("%s", s)
+	}
+}
+
+// A quoted part that is not the whole function says so, and the line below it
+// names only what the quoted lines use.
+func TestPartOfALongFunction(t *testing.T) {
+	pad := strings.Repeat("    step(1)\n", 70)
+	long := "def settle_invoice(x):\n" + pad + "    invoice = round_invoice(x)\n    # not skip_invoice\n    settle(invoice)\n" + pad + "    return close_invoice(x)\n"
+	ix := project(t, map[string]string{"a.py": "def round_invoice(x):\n    return x\n\n\ndef close_invoice(x):\n    return x\n\n\ndef skip_invoice(x):\n    return x\n\n\n" + long, "b.py": "import a\n"})
+	s := find(t, ix, "settle invoice")
+	wants(t, s, "settle_invoice (inside 13-157)\n", "used above, same file: 1-2 round_invoice\n")
+}
+
+// Overloads are named once, and the quoted function is not its own helper.
+func TestHelpersWithOneName(t *testing.T) {
+	pad := strings.Repeat("    int other = 1;\n", 60)
+	ix := project(t, map[string]string{"src/Price.java": "class Price {\n    int roundUp(int a) {\n        return a;\n    }\n\n    int other() {\n        return 1;\n    }\n\n    int roundUp(long a) {\n        return 2;\n    }\n\n    int finalPrice(int a) {\n        return roundUp(a);\n    }\n\n    int more() {\n        return 1;\n    }\n\n    int finalPrice(long a) {\n        return 3;\n    }\n" + pad + "}\n", "src/B.java": "class B {}\n"})
+	wants(t, find(t, ix, "final price"), "used above, same file: 2-4,10-12 roundUp\n")
+}
+
+// Only a whole list may say that a grep gives the same lines.
+func TestCutListMakesNoClaim(t *testing.T) {
+	use := "def run():\n" + strings.Repeat("    ship_order(1)\n", 40)
+	ix := project(t, map[string]string{"a.py": "def ship_order(x):\n    return x\n", "b.py": "from a import ship_order\n\n\n" + use, "docs/a.md": "# A\n\nSee ship_order.\nSHIP_ORDER is another name.\n"})
+	s, err := ix.Related("a.py", "ship_order", 0)
+	if err != nil || strings.Contains(s, "the same lines") {
+		t.Errorf("%v\n%s", err, s)
+	}
+	wants(t, s, "41 lines in 2 code files", "The list above is cut; a grep gives the rest.", "documents: docs/a.md:3\n")
+	if s := find(t, ix, "ship_order"); strings.Contains(s, "the same lines") || !strings.Contains(s, "41 in 2 code files") {
+		t.Errorf("%s", s)
+	}
+}
+
+// The name in front of a line is the function that the line is in.
+func TestNameAroundALine(t *testing.T) {
+	ix := project(t, map[string]string{
+		"a.c":      "#include \"b.h\"\nint first(int *ring_size) {\n  *ring_size = 1;\n}\nint second(void) {\n  return 2;\n}\n#ifdef ring_size\nint third(void) {\n  return 3;\n}\n#endif\n",
+		"a.py":     "def ring_size():\n    return 1\n\n\ndef first():\n    # ring_size is not used\n    step()\n\n\ndef second():\n    return 2\n\n\n# ring_size comes first\ndef third():\n    return 3\n",
+		"src/a.ts": "import {\n  ring_size,\n} from './b'\n\nexport const double = ring_size * 2\n",
+		"src/b.ts": "export const ring_size = 2\n",
+	})
+	s, err := ix.Related("a.py", "ring_size", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants(t, s, "  3 *ring_size = 1;", "  8 #ifdef ring_size", "  6 [first] # ring_size is not used", "  14 [third] # ring_size comes first", "src/a.ts\n  5 export const double")
+	if strings.Contains(s, "src/a.ts\n  2") {
+		t.Errorf("an import is listed:\n%s", s)
+	}
+}
+
+// Places that are not listed are counted.
+func TestManyOwnValues(t *testing.T) {
+	files := map[string]string{"a.py": "RETRY_STEP_SIZE = 7\n"}
+	for i := range 5 {
+		files[fmt.Sprintf("b%d.py", i)] = fmt.Sprintf("RETRY_STEP_SIZE = %d\n", 20+i)
+	}
+	wants(t, find(t, project(t, files), "retry step", "7"), "RETRY_STEP_SIZE is set in a.py:1. The same name is defined separately in b0.py:1, b1.py:1, b2.py:1 and 2 more")
 }

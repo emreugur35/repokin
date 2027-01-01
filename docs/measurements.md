@@ -84,9 +84,10 @@ others are classes too long to quote.
 ## Is a list of uses complete?
 
 For 390 random symbols of eight repositories we compared `related <file> <symbol>` with `git grep -w`.
-No code line was missing in the indexed files. Two things are shortened on purpose: import lines are left
-out, and for a file with more than 30 uses only the first line numbers are printed and the rest is
-counted. Folders such as `vendor` are not indexed. The answer names other files that hold the word but are
+No code line was missing in the indexed files. A second check on 676 lists of 14 public repositories gave
+the same result. Two things are shortened on purpose: import lines are left out, and for a file with more
+than 30 uses only the first line numbers are printed and the rest is counted. Such a list does not say that
+a grep gives the same lines. Folders such as `vendor` are not indexed. The answer names other files that hold the word but are
 not indexed, except those in such folders.
 
 ## Time

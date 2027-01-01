@@ -249,6 +249,7 @@ func fold(paths []string) string {
 type part struct {
 	label    string // as shown in the list
 	name     string // symbol name, empty for a plain range
+	in       string // " (inside 10-300)" when the range is a part of the symbol
 	from, to int    // first and last line, counted from 1
 	v        float64
 }
@@ -299,12 +300,17 @@ func (ix *Index) preferLinked(docs, hits []Hit) []Hit {
 // calls names the lines where a file uses the matching symbols of the best files.
 func (ix *Index) calls(i int, list []Hit, key map[int][]string) string {
 	var out []string
+	done := ownNames(ix.G.Files[i]) // what it defines itself is not used from elsewhere
 	for _, h := range list {
 		if _, linked := ix.G.W[i][h.I]; !linked || h.I == i || len(out) == 2 {
 			continue
 		}
 		for _, n := range key[h.I] {
-			if l := ix.lineList(ix.G.Files[i].Path, 2, n); l != "" {
+			if done[last(n)] {
+				continue
+			}
+			if l := ix.lineList(ix.G.Files[i], 2, n); l != "" {
+				done[last(n)] = true
 				out = append(out, n+" "+l)
 				break
 			}
@@ -378,13 +384,13 @@ func (ix *Index) ranges(f *x.File, q []string, asked map[string]bool, limit int)
 			v *= .6
 		}
 		if v > 0 {
-			at, from, to := span(y.Start, y.End), y.Start, y.End
+			in, from, to := "", y.Start, y.End
 			if size > wide {
 				if a, b := densest(hit, idf, y.Start-1, min(y.End, len(lines))); b-a < size/2 {
-					at, from, to = span(a+1, b+1)+" (inside "+at+")", a+1, b+1
+					in, from, to = inPart(y.Start, y.End), a+1, b+1
 				}
 			}
-			parts = append(parts, part{y.Name + " " + at, y.Name, from, to, v})
+			parts = append(parts, part{y.Name + " " + span(from, to) + in, y.Name, in, from, to, v})
 		}
 	}
 	best := 0.
@@ -428,7 +434,7 @@ func (ix *Index) ranges(f *x.File, q []string, asked map[string]bool, limit int)
 				a, b := densest(hit, idf, i, last+1)
 				from, to = a+1, b+1
 			}
-			parts = append(parts, part{"lines " + span(from, to), "", from, to, v})
+			parts = append(parts, part{"lines " + span(from, to), "", "", from, to, v})
 			i = last
 		}
 		limit = min(limit, 2)
@@ -514,7 +520,7 @@ func open(f *x.File, lines []string, hit [][]int, idf []float64) []part {
 		if from == to {
 			label = "line " + span(from, to)
 		}
-		out = append(out, part{label, "", from, to, v})
+		out = append(out, part{label, "", "", from, to, v})
 		i = last
 	}
 	return out
@@ -555,6 +561,8 @@ func span(a, b int) string {
 	}
 	return fmt.Sprintf("%d-%d", a, b)
 }
+
+func inPart(a, b int) string { return " (inside " + span(a, b) + ")" }
 
 // Outline lists the parts of one file.
 func (ix *Index) Outline(file string, tokens int) (string, error) {
@@ -690,16 +698,6 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 		groups[g].files = append(groups[g].files, h.I)
 	}
 	limits := [...]int{12, 5, 10, 5, 5}
-	name := baseName(f.Path)
-	names := []string{name}
-	if f.Lang == "js" { // users name the exports, not the file
-		names = nil
-		for _, y := range f.Syms {
-			if len(names) < 12 {
-				names = append(names, y.Name)
-			}
-		}
-	}
 	for i, g := range groups {
 		if len(g.files) == 0 {
 			continue
@@ -714,7 +712,7 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 			}
 			s := "  " + ix.G.Files[t].Path
 			if i == 0 {
-				s += ix.lineList(ix.G.Files[t].Path, 3, names...)
+				s += ix.lineList(ix.G.Files[t], 3, ix.namesUsed(f, ix.G.Files[t])...)
 			}
 			if rel[t] != "" {
 				s += "  " + rel[t]
@@ -725,7 +723,7 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 		}
 	}
 	if len(score) == 0 {
-		p.line("no links found; use grep for " + name)
+		p.line("no links found; use grep for " + baseName(f.Path))
 	}
 	return p.b.String() + "Links come from imports, routes, views and history; dynamic calls can be missing." + ix.gapNote(false), nil
 }
@@ -779,13 +777,113 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 	if len(code) == 0 {
 		code, tests = tests, nil // the only lines there are
 	}
-	foot := fmt.Sprintf("searched: all %d indexed code files, whole word; a grep over them gives the same lines, apart from imports.", len(ix.G.Files)) + outside()
+	const same, more = "; a grep over them gives the same lines, apart from imports.", ". The list above is cut; a grep gives the rest."
+	head := fmt.Sprintf("searched: all %d indexed code files, whole word", len(ix.G.Files))
+	foot := outside()
 	if apart > 0 && apart < len(code) {
 		foot += fmt.Sprintf(" Files without a link to %s come last (%d); the name may mean something else there.", baseName(f.Path), apart)
 	}
-	p.left -= text.Tokens(foot)
-	p.print(code, tests)
-	return p.b.String() + foot, nil
+	docs := ""
+	if len(text.Split(symbol)) > 1 { // documents use a plain word in its ordinary sense
+		if docs = ix.inDocs(symbol, false); docs != "" {
+			docs = text.Mask("documents: "+docs) + "\n"
+		}
+	}
+	p.left -= text.Tokens(docs + head + same + foot)
+	if p.print(code, tests) {
+		return p.b.String() + docs + head + same + foot, nil
+	}
+	return p.b.String() + docs + head + more + foot, nil
+}
+
+// ownNames returns the names that a file defines.
+func ownNames(f *x.File) map[string]bool {
+	out := map[string]bool{}
+	for _, y := range f.Syms {
+		out[last(y.Name)] = true
+	}
+	return out
+}
+
+// offers returns the names by which other files use a file: its types or what
+// stands at its top level, then the longer names of its members. A template has
+// only the name of its file.
+func offers(f *x.File) (out [2][]string) {
+	add := func(k int, n string) {
+		if n = last(n); !slices.Contains(out[k], n) && len(out[k]) < 200 {
+			out[k] = append(out[k], n)
+		}
+	}
+	for _, n := range append(slices.Clone(f.Classes), f.Types...) {
+		add(0, n)
+	}
+	types, end := len(out[0]) > 0, 0
+	if len(f.Syms) == 0 {
+		b := baseName(f.Path)
+		if b == "mod" || b == "index" || b == "__init__" { // named like its folder
+			b = path.Base(path.Dir(f.Path))
+		}
+		add(0, b)
+	}
+	for _, y := range f.Syms {
+		if !types && y.Start > end && y.In == "" {
+			add(0, y.Name)
+		} else if len(text.Split(y.Name)) > 1 {
+			add(1, y.Name)
+		}
+		if y.Kind != "const" {
+			end = max(end, y.End)
+		}
+	}
+	return out
+}
+
+// namesUsed returns the names by which file t uses file f: those in its imports
+// and references, or else all that stand in it. What t defines itself is another
+// thing with the same name.
+func (ix *Index) namesUsed(f, t *x.File) []string {
+	own, ref := ownNames(t), map[string]bool{}
+	top := offers(f)
+	if t.Lang == "js" { // its references are paths; the names stand in front of them
+		lines := ix.lines(t.Path)
+		in := importLines(lines)
+		for i, l := range lines {
+			if in[i] || strings.Contains(l, "require(") { // const View = require('./view')
+				for _, w := range identifiers(l[:strings.IndexAny(l+"'", `'"`)]) {
+					ref[w], own[w] = true, false
+				}
+			}
+		}
+		if b := baseName(f.Path); ref[b] { // a component has the name of its file
+			top[0] = append(top[0], b)
+		}
+	} else {
+		for _, r := range t.Refs {
+			ref[r.Name[strings.LastIndexAny(r.Name, `\/.#:`)+1:]] = true
+		}
+	}
+	for _, names := range top {
+		var all, named []string
+		for _, n := range names {
+			if own[n] || slices.ContainsFunc(text.Split(n), func(w string) bool { return len(w) <= x.MaxWord && t.Words[w] == 0 }) {
+				continue
+			}
+			if all = append(all, n); ref[n] {
+				named = append(named, n)
+			}
+		}
+		if len(named) > 0 {
+			return named
+		}
+		if len(all) > 0 {
+			return all
+		}
+	}
+	return nil
+}
+
+func identifiers(l string) []string {
+	return strings.FieldsFunc(l, func(r rune) bool { return !wordChar(r) })
 }
 
 // bareName reports whether a line holds only a name, as in a multi-line import.
@@ -816,8 +914,8 @@ func uses(line, w string) bool {
 }
 
 // lineList returns ":12, :40" for the lines of a file that use one of the words.
-func (ix *Index) lineList(file string, limit int, words ...string) string {
-	at, n := ix.useLines(file, limit, words...)
+func (ix *Index) lineList(f *x.File, limit int, words ...string) string {
+	at, n := ix.useLines(f, limit, words...)
 	var out []string
 	for _, l := range at {
 		out = append(out, fmt.Sprintf(":%d", l))
@@ -829,18 +927,23 @@ func (ix *Index) lineList(file string, limit int, words ...string) string {
 }
 
 // useLines returns the first lines of a file that use one of the words, and how
-// many there are.
-func (ix *Index) useLines(file string, limit int, words ...string) ([]int, int) {
+// many there are. Imports and comments are not where it is used.
+func (ix *Index) useLines(f *x.File, limit int, words ...string) ([]int, int) {
 	if len(words) == 0 {
 		return nil, 0
 	}
 	var out []int
 	n := 0
-	for i, l := range ix.lines(file) {
+	lines := ix.lines(f.Path)
+	var in []bool
+	for i, l := range lines {
 		if slices.ContainsFunc(words, func(w string) bool { return uses(l, w) }) {
+			if in == nil {
+				in = importLines(lines)
+			}
 			t := strings.TrimSpace(l)
-			if strings.HasPrefix(t, "use ") || strings.HasPrefix(t, "import ") || bareName(t, words) {
-				continue // the import line is not where it is used
+			if in[i] || imports(t) || strings.HasPrefix(strings.TrimLeft(t, "# "), "include ") || bareName(t, words) || comment(f.Lang, t) && !strings.HasPrefix(t, "#[") {
+				continue
 			}
 			if n++; n <= limit {
 				out = append(out, i+1)

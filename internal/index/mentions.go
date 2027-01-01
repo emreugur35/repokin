@@ -17,12 +17,13 @@ import (
 
 // Limits of the blocks that list every line with a name, an option or a number.
 const (
-	mentionTokens = 1700
-	symbolTokens  = 450 // uses of a function, when an option or a number is listed too
-	listLines     = 30  // the longest list of options that is shown in full
-	mentionFiles  = 30  // a word in more files is not worth listing
-	mentionLines  = 6   // lines of one file that are shown with their text
-	mentionChars  = 150
+	mentionTokens  = 1700
+	symbolTokens   = 450 // uses of a function, when an option or a number is listed too
+	listLines      = 30  // the longest list of options that is shown in full
+	mentionFiles   = 30  // a word in more files is not worth listing
+	mentionLines   = 6   // lines of one file that are shown with their text
+	mentionNumbers = 24  // line numbers of one file
+	mentionChars   = 150
 )
 
 // mention is one line that names what was asked for.
@@ -66,29 +67,30 @@ func (ix *Index) mentions(p *page, keywords, q []string, rank map[string]int, sh
 		n++
 	}
 	for _, w := range words {
-		if n+len(done) == 2 {
+		if n == 2 {
 			break
 		}
-		if w.option {
-			if ix.wordBlock(b, w.word, rank, shown) {
-				done = append(done, w.word)
+		c, lists := &page{left: b.left}, shown
+		if !w.option {
+			lists = nil
+			if n > 0 {
+				c.left = min(c.left, symbolTokens)
 			}
-			continue
-		}
-		c := &page{left: b.left}
-		if n+len(done) > 0 {
-			c.left = min(c.left, symbolTokens)
 		}
 		before := c.left
-		if ix.wordBlock(c, w.word, rank, nil) {
-			done = append(done, w.word)
-			b.left -= before - c.left
-			b.b.WriteString(c.b.String())
+		ok, whole := ix.wordBlock(c, w.word, rank, lists)
+		if !ok {
+			continue
 		}
+		if n++; whole {
+			done = append(done, w.word)
+		}
+		b.left -= before - c.left
+		b.b.WriteString(c.b.String())
 	}
 	p.left -= start - b.left
 	p.b.WriteString(b.b.String())
-	return done, n+len(done) > 0
+	return done, n > 0
 }
 
 // target is a keyword that names one exact thing.
@@ -239,8 +241,11 @@ func (ix *Index) lookup(files []*x.File, match func(f *x.File, lines []string) [
 				secret := keyFile(lines)
 				out[i].file = files[i]
 				at := match(files[i], lines)
-				if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return imports(lines[k]) }); len(used) > 0 {
-					at = used // the import says nothing that the use does not say
+				if len(at) > 0 {
+					in := importLines(lines)
+					if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return in[k] && !strings.ContainsAny(lines[k], "=;(") || imports(lines[k]) }); len(used) > 0 {
+						at = used // the import says nothing that the use does not say
+					}
 				}
 				for _, k := range at {
 					s := "[not shown, the file holds a private key]"
@@ -273,19 +278,19 @@ func holds(f found) bool {
 // inside names the smallest symbol around a line. A comment belongs to the
 // definition that follows it.
 func inside(f *x.File, lines []string, line int) string {
-	name, size := "", 1<<30
+	name, size, end := "", 1<<30, 1<<30
 	for _, s := range f.Syms {
 		if s.Start <= line && line <= s.End && s.End-s.Start < size {
-			name, size = s.Name, s.End-s.Start
+			name, size, end = s.Name, s.End-s.Start, s.End
 		}
 	}
 	at := line
-	for at <= len(lines) && at < line+25 && comment(lines[at-1]) {
+	for at <= len(lines) && at < line+25 && comment(f.Lang, lines[at-1]) {
 		at++
 	}
 	if at > line {
 		for _, s := range f.Syms {
-			if s.Start >= at && s.Start <= at+3 {
+			if s.Start >= at && s.Start <= min(at+3, end) { // behind end it belongs to something else
 				return s.Name
 			}
 		}
@@ -293,9 +298,17 @@ func inside(f *x.File, lines []string, line int) string {
 	return name
 }
 
-func comment(l string) bool {
+// comment reports whether a line is a comment, or an attribute such as #[test].
+func comment(lang, l string) bool {
 	l = strings.TrimSpace(l)
-	return strings.HasPrefix(l, "//") || strings.HasPrefix(l, "*") || strings.HasPrefix(l, "/*") || strings.HasPrefix(l, "#")
+	if strings.HasPrefix(l, "#") {
+		switch lang {
+		case "php", "blade", "py", "ruby", "rust", "shell", "elixir", "graphql":
+			return true
+		}
+		return false // #define, #region, a private field
+	}
+	return strings.HasPrefix(l, "//") || strings.HasPrefix(l, "/*") || strings.HasPrefix(l, "*") && (len(l) == 1 || strings.IndexByte(" */\t", l[1]) >= 0) // not *count = 1
 }
 
 func cutLine(l string) string {
@@ -376,9 +389,10 @@ func count(l []found) int {
 }
 
 // print writes the lines file by file. When the space gets short, the remaining
-// files are still named with their line numbers, so that no file is missing.
-func (p *page) print(code, tests []found) {
-	rest := 0
+// files are still named with their line numbers, so that no file is missing. It
+// reports whether the number of every line of code is there.
+func (p *page) print(code, tests []found) bool {
+	rest, all := 0, true
 	for _, f := range code {
 		rest += text.Tokens(f.file.Path) + 8
 	}
@@ -391,6 +405,7 @@ func (p *page) print(code, tests []found) {
 		for k, m := range f.lines {
 			if k == mentionLines {
 				fmt.Fprintf(&b, "\n  and %d more: %s", len(f.lines)-k, numbersOf(f.lines[k:]))
+				all = all && len(f.lines)-k <= mentionNumbers
 				break
 			}
 			b.WriteString(fmt.Sprintf("\n  %d ", m.line))
@@ -401,9 +416,11 @@ func (p *page) print(code, tests []found) {
 			b.WriteString(m.text)
 		}
 		if text.Tokens(b.String())+rest+40 > p.left || !p.put(b.String()) {
+			all = all && len(f.lines) <= mentionNumbers
 			if !p.line(f.file.Path + " " + numbersOf(f.lines)) {
 				p.left += 12
 				p.put(fmt.Sprintf("and %d more files", len(code)-i))
+				all = false
 				break
 			}
 		}
@@ -419,12 +436,13 @@ func (p *page) print(code, tests []found) {
 		}
 		p.line("tests: " + strings.Join(s, ", "))
 	}
+	return all
 }
 
 func numbersOf(l []mention) string {
 	var s []string
 	for k, m := range l {
-		if k == 24 {
+		if k == mentionNumbers {
 			s = append(s, "...")
 			break
 		}
@@ -434,9 +452,9 @@ func numbersOf(l []mention) string {
 }
 
 // inDocs lists documents that name the word, with line numbers.
-func (ix *Index) inDocs(word string) string {
+func (ix *Index) inDocs(word string, fold bool) string {
 	var s []string
-	for k, f := range ix.lookup(ix.spelled(word, ix.docFiles), func(_ *x.File, l []string) []int { return wholeWord(l, word, true) }) {
+	for k, f := range ix.lookup(ix.spelled(word, ix.docFiles), func(_ *x.File, l []string) []int { return wholeWord(l, word, fold) }) {
 		if k == 4 {
 			s = append(s, "and more")
 			break
@@ -477,8 +495,9 @@ func (ix *Index) outside(word string, fold bool) func() string {
 
 // wordBlock lists every line that names a symbol or an option.
 // With shown, the lists that hold an option are quoted in full, because a change
-// has to be made in all of them.
-func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[int][]part) bool {
+// has to be made in all of them. It reports whether anything was added, and
+// whether that is every line.
+func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[int][]part) (ok, whole bool) {
 	fold := word == strings.ToLower(word)
 	outside := ix.outside(word, fold)
 	var files []*x.File
@@ -490,12 +509,16 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 		}
 	}
 	code, tests := split(ix.lookup(files, func(_ *x.File, l []string) []int { return wholeWord(l, word, fold) }), rank)
-	docs := ix.inDocs(word)
+	docs := ix.inDocs(word, fold)
 	if len(code) == 0 || len(code) > mentionFiles {
-		return false
+		return false, false
 	}
 	head := fmt.Sprintf("\n== every line with %q: %d in %d code files, %d in tests", word, count(code), len(code), count(tests))
-	foot := fmt.Sprintf("searched: all %d indexed files, whole word.", len(ix.G.Files)+len(ix.docFiles)) + outside()
+	how := "whole word"
+	if fold {
+		how += ", any case"
+	}
+	foot := fmt.Sprintf("searched: all %d indexed files, %s.", len(ix.G.Files)+len(ix.docFiles), how) + outside()
 	if docs != "" {
 		docs = "documents: " + docs
 	}
@@ -509,11 +532,11 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 		need += text.Tokens(f.file.Path+numbersOf(f.lines)) + 2
 	}
 	if need > p.left {
-		return false // a part of the lines would look like all of them
+		return false, false // a part of the lines would look like all of them
 	}
 	p.put(head)
 	p.left -= keep
-	p.print(code, tests)
+	whole = p.print(code, tests)
 	p.left += keep
 	if docs != "" {
 		p.line(docs)
@@ -522,7 +545,7 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 	if l := strings.TrimSuffix(lists.b.String(), "\n"); l != "" {
 		p.put(l)
 	}
-	return true
+	return true, whole
 }
 
 // lists quotes the lists that contain the word, up to three.
@@ -536,7 +559,7 @@ func (ix *Index) lists(p *page, word string, code []found, shown map[int][]part)
 			}
 			r := part{name: l.Name, from: l.Start, to: l.End}
 			src := ix.source(c.file.Path)
-			if l.End > len(src) || overlaps(shown[i], r) || !p.excerpt(c.file, l.Name, src, l.Start, l.End, blockTokens) { // the file may have changed since it was indexed
+			if l.End > len(src) || overlaps(shown[i], r) || p.excerpt(c.file, l.Name, src, l.Start, l.End, blockTokens) == 0 { // the file may have changed since it was indexed
 				continue
 			}
 			shown[i] = append(shown[i], r)
@@ -660,7 +683,7 @@ func (ix *Index) numberBlock(p *page, number string, q []string, rank map[string
 		}
 		s := fmt.Sprintf("%s is set in %s", n, strings.Join(set[n], " and "))
 		if len(set[n]) > 1 {
-			s += " (change all)"
+			s += " (separate values, check each)"
 		}
 		if len(readers)+len(t) > 0 {
 			s += fmt.Sprintf(". %d code files and %d tests use the name", len(readers), len(t))
@@ -673,6 +696,9 @@ func (ix *Index) numberBlock(p *page, number string, q []string, rank map[string
 		}
 		if len(own) > 0 {
 			s += ". The same name is defined separately in " + strings.Join(own[:min(3, len(own))], ", ")
+			if len(own) > 3 {
+				s += fmt.Sprintf(" and %d more", len(own)-3)
+			}
 		}
 		note = append(note, s)
 	}
