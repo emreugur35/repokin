@@ -134,6 +134,30 @@ func environ() []string {
 	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "LC_ALL=C")
 }
 
+// realGit finds the program behind /usr/bin/git on a Mac, which only looks for it, every time.
+// That takes longer than listing the files of a project.
+var realGit = sync.OnceValue(func() string {
+	if p, err := exec.LookPath("git"); err != nil || runtime.GOOS != "darwin" || p != "/usr/bin/git" {
+		return "git"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/usr/bin/xcrun", "--find", "git")
+	c.WaitDelay = time.Second
+	out, _ := c.Output()
+	return cmp.Or(strings.TrimSpace(string(out)), "git")
+})
+
+// program is the git to start. The real one is gone while Xcode is being updated.
+func program() string {
+	if p := realGit(); filepath.IsAbs(p) {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "git"
+}
+
 // git runs a read-only git command in dir. It never takes the optional locks, so
 // it cannot collide with the user's own git commands, and it switches off the
 // settings with which a repository could start a program.
@@ -142,7 +166,7 @@ func git(dir string, args ...string) ([]byte, error) { return gitFor(30*time.Sec
 func gitFor(limit time.Duration, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	c := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
+	c := exec.CommandContext(ctx, program(), append([]string{"--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
 		"-c", "log.showSignature=false", "-c", "color.ui=false", "-c", "color.grep=false", "-c", "safe.bareRepository=explicit"}, args...)...)
 	c.Dir, c.Env, c.WaitDelay = dir, environ(), time.Second
 	var stderr bytes.Buffer
@@ -189,7 +213,12 @@ func top(dir string) (string, error) {
 	if _, serr := os.Stat(dir); serr != nil {
 		return "", serr
 	}
-	return "", errNotRepo
+	for _, s := range [...]string{"not a git repository", "bare repository", "run in a work tree"} {
+		if strings.Contains(err.Error(), s) {
+			return "", errNotRepo
+		}
+	}
+	return "", fmt.Errorf("git does not work in %s, and without it ignored files cannot be told apart: %w", dir, err)
 }
 
 // Head returns the current commits of the given repositories, see List.

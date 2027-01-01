@@ -125,6 +125,27 @@ gpgsig -----BEGIN PGP SIGNATURE-----\
 	}
 }
 
+// On a Mac /usr/bin/git searches for the real program on every call. It leaves settings for
+// compilers in the environment, which tells that it was used.
+func TestRealGitOnMac(t *testing.T) {
+	if p, err := exec.LookPath("git"); err != nil || runtime.GOOS != "darwin" || p != "/usr/bin/git" {
+		t.Skip("git is no launcher here")
+	}
+	t.Setenv("SDKROOT", "")
+	_ = os.Unsetenv("SDKROOT")
+	dir := repoWith(t, "a.go")
+	out, err := git(dir, "-c", "alias.vars=!env", "vars")
+	if err != nil || strings.Contains(string(out), "\nSDKROOT=") {
+		t.Errorf("git was started through /usr/bin/git: %v", err)
+	}
+	tr, old := open(t, dir), realGit
+	defer func() { realGit = old }()
+	realGit = func() string { return filepath.Join(dir, "gone", "git") } // while Xcode is being updated
+	if got := names(t, tr); got != "a.go" {
+		t.Errorf("listed %q", got)
+	}
+}
+
 // A bare repository can lie inside of another one, with settings of its own.
 func TestHiddenBareRepository(t *testing.T) {
 	dir := repoWith(t, "a.go")
@@ -234,6 +255,19 @@ func TestTooWide(t *testing.T) {
 	}
 	if Wide(filepath.Join(home, "x", "y")) {
 		t.Error("a project in the home folder was refused")
+	}
+}
+
+// When git fails, the folder must not be taken for one without git: ignored files would be listed.
+func TestGitFails(t *testing.T) {
+	dir := repoWith(t, "a.go")
+	put(t, dir, ".gitignore", "private/\n")
+	put(t, dir, "private/b.go", "package b\n")
+	put(t, dir, ".git/config", "[core\n")
+	if tr, err := Open(dir); err == nil {
+		t.Errorf("opened, lists %q", names(t, tr))
+	} else if !strings.Contains(err.Error(), "bad config") {
+		t.Error(err)
 	}
 }
 
