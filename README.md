@@ -9,6 +9,8 @@ replace a language server.
 
 `repokin` is a working name.
 
+![Animation in five steps: git lists the files of a project, repokin finds functions and words in them, links the files, ranks them for three keywords, and answers with file names and the best lines](docs/how-it-works.gif)
+
 ## What it changes
 
 112 questions about eight public repositories, asked to a 30B-class model on a local server, with and
@@ -54,7 +56,7 @@ Shortened answer for `"trusted proxies" ClientIP "X-Forwarded-For"` in [gin](htt
 ```
 doc: docs/doc.md  Don't trust all proxies 2598-2617
 context.go  ClientIP 1000-1034, trustedProxy 1037-1048, Scheme 1080-1107  uses validateHeader :1024
-gin.go  SetTrustedProxies 537-540, Engine 196-208 (inside 132-238), validateHeader 568-587, New 251-283
+gin.go  SetTrustedProxies 537-540, Engine 196-208 (inside 132-238), validateHeader 568-587, New 251-283, ...
 ...
 tests: {context_test,gin_test,gin_integration_test}.go
 
@@ -63,7 +65,7 @@ context.go
   995 // ClientIP implements one best effort algorithm to return the real client IP.
 ...
 == context.go 1036-1048 trustedProxy
-1036 // trustedProxy reports whether the direct peer is a trusted proxy.
+1036 // trustedProxy reports whether forwarded headers may be trusted.
 ...
 ```
 

@@ -7,6 +7,12 @@ work tree -> file list -> parsed files -> links -> ranking -> answer
              (git)        (patterns)      (graph)  (words)    (text with a budget)
 ```
 
+![Animation in five steps: git lists the files of a project, repokin finds functions and words in them, links the files, ranks them for three keywords, and answers with file names and the best lines](how-it-works.gif)
+
+Files, links, scores and quoted lines in the animation come from a real call on
+[gin](https://github.com/gin-gonic/gin) at commit 151065a. The comparison at its end is the first table in
+[measurements.md](measurements.md).
+
 ## 1. File list
 
 `git ls-files` gives the tracked files and the new files that git does not ignore. In a folder without
@@ -30,7 +36,8 @@ but one language of a translation.
 
 ## 2. Parsed files
 
-`internal/extract` reads each file with patterns, not with a full parser. It takes from it:
+`internal/extract` reads each file with patterns, not with a full parser. Only Go files go through the parser
+of the Go standard library. It takes from a file:
 
 - symbols with their first and last line: functions, classes, constants, types
 - references: imports, routes, views, components, types used from the same package
