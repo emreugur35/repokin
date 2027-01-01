@@ -102,6 +102,9 @@ func run(cmd, dir string, tokens int, opt options, args []string) error {
 		}
 		return nil
 	case "find":
+		if len(args) == 0 {
+			return fmt.Errorf("find needs a keyword")
+		}
 		out, err = ix.FindContext(args, tokens)
 	case "related":
 		if len(args) == 0 {

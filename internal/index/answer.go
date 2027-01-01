@@ -68,7 +68,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		return "These words are too common to search for. Add names you expect in the code, such as a function, class, file or setting."
 	}
 	if len(q) == 0 {
-		return "Give 3 to 8 English keywords, for example [\"checkout\", \"discount\", \"trial\"]."
+		return `The argument "keywords" is missing; call this tool again with 3 to 10 of them, such as {"keywords": ["checkout", "discount", "trial"]}`
 	}
 	if len(ix.G.Files)+len(ix.docFiles) == 0 {
 		return text.Mask(ix.Root) + " holds no file in a language that is searched here. Use grep." + ix.gapNote(true)
@@ -152,7 +152,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		if h.Why != "" {
 			s += "  (" + h.Why + ")"
 		}
-		if !p.line(s) {
+		if !p.line(s) && (main > 0 || !p.line(f.Path)) { // the best file is always named
 			break
 		}
 	}
@@ -627,7 +627,7 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 	}
 	a, ok := ix.G.ByPath[f.Path]
 	if !ok {
-		return "", fmt.Errorf("%s is a document; related works on code files", f.Path)
+		return "", fmt.Errorf("%s is a document; related works on code files, outline lists its sections", f.Path)
 	}
 	symbol = strings.TrimSpace(symbol)
 	if !slices.ContainsFunc(f.Syms, func(y x.Symbol) bool { return y.Name == symbol }) { // outline shows names such as Shop.Order and $Types
@@ -743,7 +743,17 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 		}
 	}
 	if at == "" {
-		return "", fmt.Errorf("%s has no symbol %q; call outline to see its symbols", f.Path, text.Mask(symbol))
+		var in []string
+		for _, g := range ix.G.Files {
+			if slices.ContainsFunc(g.Syms, func(y x.Symbol) bool { return last(y.Name) == symbol }) {
+				in = append(in, g.Path)
+			}
+		}
+		symbol = text.Mask(cutLine(symbol))
+		if len(in) > 0 {
+			return "", fmt.Errorf("%s does not define %q; call related with a file that does (%d): %s", f.Path, symbol, len(in), strings.Join(in[:min(6, len(in))], ", "))
+		}
+		return "", fmt.Errorf("%s has no symbol %q, and no other file defines it; call outline to see the symbols, or use grep", f.Path, symbol)
 	}
 	p.line(f.Path + "  " + symbol + at)
 	rank := map[string]int{f.Path: 0}
@@ -763,6 +773,9 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 		}
 	}
 	p.put(fmt.Sprintf("%d lines in %d code files and %d in tests name it, its definition included:", count(code), len(code), count(tests)))
+	if len(code) == 0 {
+		code, tests = tests, nil // the only lines there are
+	}
 	foot := fmt.Sprintf("searched: all %d indexed code files, whole word; a grep over them gives the same lines, apart from imports.", len(ix.G.Files)) + outside()
 	if apart > 0 && apart < len(code) {
 		foot += fmt.Sprintf(" Files without a link to %s come last (%d); the name may mean something else there.", baseName(f.Path), apart)

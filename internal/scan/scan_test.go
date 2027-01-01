@@ -259,7 +259,6 @@ func TestTooWide(t *testing.T) {
 	}
 }
 
-// When git fails, the folder must not be taken for one without git: ignored files would be listed.
 // The settings of a repository can name any folder as its work tree.
 func TestWorkTreeElsewhere(t *testing.T) {
 	other, dir := repoWith(t, "private.go"), repoWith(t, "a.go")

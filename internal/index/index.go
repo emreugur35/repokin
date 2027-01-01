@@ -2,6 +2,7 @@
 package index
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"path"
@@ -504,35 +505,61 @@ func (ix *Index) Search(phrases []string) []Hit {
 	return r
 }
 
-// Lookup finds an indexed file by its path or by a unique ending of it.
+// Lookup finds an indexed file by its path or by a unique ending of it. Models copy
+// paths from many places, so quotes, a link or line numbers around it do not matter.
 func (ix *Index) Lookup(p string) (*x.File, error) {
-	p = strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"), "./")
-	if r := filepath.ToSlash(ix.Root) + "/"; strings.HasPrefix(p, r) {
-		p = p[len(r):]
-	}
-	if i := strings.LastIndexByte(p, ':'); i > 0 {
+	p = strings.TrimPrefix(strings.ReplaceAll(strings.Trim(p, " \t\r\n`'\""), "\\", "/"), "file://")
+	p = strings.TrimPrefix(strings.TrimPrefix(p, filepath.ToSlash(ix.Root)+"/"), "./")
+	if i := strings.Index(p, "#L"); i > 0 {
 		p = p[:i]
 	}
-	if filepath.IsAbs(filepath.FromSlash(p)) { // the project may have been opened through a link
-		if r, err := filepath.EvalSymlinks(filepath.FromSlash(p)); err == nil {
-			p = strings.TrimPrefix(filepath.ToSlash(r), filepath.ToSlash(ix.Root)+"/")
-		}
+	if i := strings.IndexByte(p[min(2, len(p)):], ':'); i >= 0 { // the colon of C:/ stays
+		p = p[:i+2]
+	}
+	if p == "" {
+		return nil, errors.New(`the argument "file" is missing; call this tool again with {"file": "the path"}`)
 	}
 	if c, ok := ix.files[p]; ok && c.doc != nil {
 		return c.doc, nil
 	}
-	var m []string
+	if filepath.IsAbs(filepath.FromSlash(p)) { // the project may have been opened through a link
+		if r, err := filepath.EvalSymlinks(filepath.FromSlash(p)); err == nil {
+			if c := ix.files[strings.TrimPrefix(filepath.ToSlash(r), filepath.ToSlash(ix.Root)+"/")]; c.doc != nil {
+				return c.doc, nil
+			}
+		}
+	}
+	var m, like []string
+	end, folder, name := "/"+p, strings.TrimSuffix(p, "/")+"/", baseName(p)
 	for k, c := range ix.files {
-		if c.doc != nil && p != "" && (strings.HasSuffix(k, "/"+p) || baseName(k) == p) {
+		switch {
+		case c.doc == nil:
+		case strings.HasSuffix(k, end) || strings.HasSuffix("/"+strings.TrimSuffix(k, path.Ext(k)), end) || baseName(k) == p:
 			m = append(m, k)
+		case strings.EqualFold(baseName(k), name) || strings.HasPrefix(k, folder):
+			like = append(like, k)
 		}
 	}
 	sort.Strings(m)
+	sort.Strings(like)
+	known := strings.Split(p, "/")
+	shared := func(k string) (n int) { // folders that both paths have
+		for _, d := range strings.Split(path.Dir(k), "/") {
+			if slices.Contains(known, d) {
+				n++
+			}
+		}
+		return n
+	}
+	sort.SliceStable(like, func(i, j int) bool { return shared(like[i]) > shared(like[j]) })
+	p = cutLine(text.Mask(cutLine(p)))
 	switch {
 	case len(m) == 1:
 		return ix.files[m[0]].doc, nil
 	case len(m) > 1:
 		return nil, fmt.Errorf("%q matches %d files, give the full path: %s", p, len(m), strings.Join(m[:min(6, len(m))], ", "))
+	case len(like) > 0:
+		return nil, fmt.Errorf("%q is not in the index; give the path of one file, similar are %d: %s", p, len(like), strings.Join(like[:min(6, len(like))], ", "))
 	}
-	return nil, fmt.Errorf("%q is not in the index (unknown, ignored or withheld file); use grep or find_context", text.Mask(p))
+	return nil, fmt.Errorf("%q is not in the index (unknown, ignored or withheld file); use grep or find_context", p)
 }

@@ -236,3 +236,51 @@ func TestSaysWhatIsMissing(t *testing.T) {
 	repo{t, ix.Root}.git("clone", "-q", ix.Root, "inner")
 	wants(t, find(t, ix, "berth plan"), "Not indexed: the git repository inner.")
 }
+
+// The next call of a model depends on what it reads after a wrong one.
+func TestLookupForms(t *testing.T) {
+	r, ix := shop(t)
+	find(t, ix, "order")
+	const order = "app/Models/Order.php"
+	for _, p := range []string{order + ":5", order + ":5-9", order + ":5:3", order + "#L5", order + "#L5-L9", "`" + order + "`", "\"" + order + "\"",
+		"file://" + ix.Root + "/" + order + ":5", "app/Models/Order", "Models\\Order.php", r.dir + "/" + order} {
+		if f, err := ix.Lookup(p); err != nil || f.Path != order {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	for _, x := range [][2]string{
+		{"", `"file" is missing`},
+		{"app/Domain/Models/Order.php", order},
+		{"resources/js/Lib/limits.js", "similar are 1: resources/js/Lib/limits.ts"},
+		{"app/Models", order},
+		{`C:\shop\app\Nothing.php`, `"C:/shop/app/Nothing.php" is not in the index (`},
+		{r.dir + "/order_hosts.md", "order_hosts.md\" is not in the index ("}, // the place that the link leads to is nobody's business
+	} {
+		if _, err := ix.Lookup(x[0]); err == nil || !strings.Contains(err.Error(), x[1]) {
+			t.Errorf("%q: %v", x[0], err)
+		}
+	}
+	for _, x := range [][2]string{{"total", "does not define \"total\"; call related with a file that does (1): " + order}, {"nothingLikeIt", "use grep"}} {
+		if _, err := ix.Related("routes/web.php", x[0], 0); err == nil || !strings.Contains(err.Error(), x[1]) {
+			t.Errorf("%s: %v", x[0], err)
+		}
+	}
+}
+
+// A helper of the tests has no line in the code, so the lines of the tests are the answer.
+func TestUsesInTestsOnly(t *testing.T) {
+	_, ix := shop(t)
+	s, err := ix.Related("tests/Feature/OrderTest.php", "test_show", 0)
+	if err != nil || !strings.Contains(s, "0 code files and 1 in tests") || !strings.Contains(s, "  5 public function test_show()") {
+		t.Errorf("%v\n%s", err, s)
+	}
+}
+
+func TestBestFileAtSmallBudget(t *testing.T) {
+	r, ix := shop(t)
+	r.write("app/Http/Controllers/CheckoutDiscountController.php", "<?php\n/** Decides which discount a customer gets at the checkout, by the country, the basket and the date. */\nclass CheckoutDiscountController\n{\n    public function checkoutDiscountForCustomer()\n    {\n    }\n    public function checkoutDiscountForCountry()\n    {\n    }\n    public function checkoutDiscountForBasket()\n    {\n    }\n}\n")
+	s, err := ix.FindContext([]string{"checkout", "discount"}, 1)
+	if err != nil || !strings.HasPrefix(s, "app/Http/Controllers/CheckoutDiscountController.php") {
+		t.Errorf("%v\n%s", err, s)
+	}
+}

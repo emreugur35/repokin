@@ -2,6 +2,7 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,46 +17,63 @@ import (
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"repokin/internal/index"
 	"repokin/internal/text"
 )
 
+// The arguments come from a model. A wrong type is read as well as possible, because
+// every refusal costs the agent a request.
+
 // flexList accepts a JSON array or one comma-separated string. Local models send both.
 type flexList []string
 
+// A question has 3 to 10 terms. A whole document in their place would keep the
+// index busy for seconds.
+const (
+	maxTerms = 50
+	maxTerm  = 500 // bytes
+)
+
 // UnmarshalJSON implements json.Unmarshaler.
 func (l *flexList) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || string(b) == "null" {
-		*l = nil
+	*l = nil
+	var v any
+	if err := decode(b, &v); err != nil {
+		return err
+	}
+	s, ok := v.(string)
+	if !ok {
+		l.add(v)
 		return nil
 	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
+	if s = strings.TrimSpace(s); strings.HasPrefix(s, "[") { // an array sent as a string
+		var items []any
+		if decode([]byte(s), &items) == nil {
+			l.add(items)
+			return nil
 		}
-		if t := strings.TrimSpace(s); strings.HasPrefix(t, "[") { // an array sent as a string
-			var items []any
-			if decode([]byte(t), &items) == nil {
-				return l.fill(items)
-			}
-		}
-		*l = nil
-		for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }) {
-			if p = strings.TrimSpace(p); p != "" {
-				*l = append(*l, p)
-			}
-		}
-		return nil
 	}
-	var items []any
-	if err := decode(b, &items); err != nil {
-		return errors.New("expected a list of strings or one comma-separated string")
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == '\n' }) {
+		l.add(p)
 	}
-	return l.fill(items)
+	return nil
+}
+
+// add takes texts and numbers, also out of nested lists, and nothing else.
+func (l *flexList) add(v any) {
+	switch v := v.(type) {
+	case []any:
+		for _, x := range v {
+			l.add(x)
+		}
+	case string, json.Number:
+		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" && len(*l) < maxTerms {
+			*l = append(*l, s[:min(len(s), maxTerm)])
+		}
+	}
 }
 
 // decode keeps numbers as they are written; 5242880 must not become 5.24288e+06.
@@ -71,10 +89,22 @@ func decode(b []byte, v any) error {
 	return nil
 }
 
-func (l *flexList) fill(items []any) error {
-	*l = nil
-	for _, it := range items {
-		*l = append(*l, fmt.Sprint(it))
+// flexText accepts a text, also as the only one in a list. Anything else counts as not given.
+type flexText string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (t *flexText) UnmarshalJSON(b []byte) error {
+	var v any
+	if err := decode(b, &v); err != nil {
+		return err
+	}
+	if l, ok := v.([]any); ok && len(l) == 1 {
+		v = l[0]
+	}
+	*t = ""
+	switch v.(type) {
+	case string, json.Number:
+		*t = flexText(fmt.Sprint(v))
 	}
 	return nil
 }
@@ -96,6 +126,7 @@ func (n *flexInt) UnmarshalJSON(b []byte) error {
 var flexTypes = map[reflect.Type]*jsonschema.Schema{
 	reflect.TypeFor[flexList](): {Types: []string{"array", "string"}, Items: &jsonschema.Schema{Types: []string{"string", "number"}}},
 	reflect.TypeFor[flexInt]():  {Types: []string{"integer", "string"}},
+	reflect.TypeFor[flexText](): {Type: "string"},
 }
 
 func schema[In any]() *jsonschema.Schema {
@@ -113,14 +144,14 @@ type findIn struct {
 }
 
 type relatedIn struct {
-	File   string  `json:"file" jsonschema:"path in this repository"`
-	Symbol string  `json:"symbol,omitempty" jsonschema:"function, class or constant in that file"`
-	Budget flexInt `json:"budget,omitempty" jsonschema:"tokens"`
+	File   flexText `json:"file" jsonschema:"path in this repository"`
+	Symbol flexText `json:"symbol,omitempty" jsonschema:"function, class or constant in that file"`
+	Budget flexInt  `json:"budget,omitempty" jsonschema:"tokens"`
 }
 
 type outlineIn struct {
-	File   string  `json:"file" jsonschema:"path in this repository"`
-	Budget flexInt `json:"budget,omitempty" jsonschema:"tokens"`
+	File   flexText `json:"file" jsonschema:"path in this repository"`
+	Budget flexInt  `json:"budget,omitempty" jsonschema:"tokens"`
 }
 
 const instructions = "Use find_context as the first step when you need to find code in this repository, before grep, glob or reading files. It returns files with line ranges and the exact text of the best matches, so answer from it when it is enough. Use related before you change a file, to see what depends on it."
@@ -131,6 +162,9 @@ type lazy struct {
 	dir string
 	mu  sync.Mutex
 	ix  *index.Index
+	// The index answers one question at a time. Who waits for a turn can leave,
+	// so questions that the agent gave up do not hold up the next one.
+	turn chan struct{}
 }
 
 func (l *lazy) get() (*index.Index, error) {
@@ -159,22 +193,27 @@ func start(dir string) string {
 
 // New builds the server for the repository that contains dir.
 func New(dir, version string) *mcp.Server {
-	l := &lazy{dir: dir}
+	l := &lazy{dir: dir, turn: make(chan struct{}, 1)}
 	s := mcp.NewServer(&mcp.Implementation{Name: "repokin", Version: version}, &mcp.ServerOptions{
 		Instructions: instructions,
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}, // no logging and no list changes
 	})
 	add(s, l, "find_context", "Find code by topic",
 		"Find the files, line ranges and exact current code for a topic in this repository, and every line that names a given option or constant. Call it first, before grep, glob or reading files. Do not reopen what it shows; open other listed ranges only if needed.",
+		`{"keywords": ["checkout", "discount", "trial"]}`,
 		func(ix *index.Index, in findIn) (string, error) { return ix.FindContext(in.Keywords, int(in.Budget)) })
 	add(s, l, "related", "What a change touches",
 		"List what depends on a file, what it uses, its tests and the files that usually change with it. With a symbol: every line that names it, with its text. Call it before changing shared code.",
+		`{"file": "src/order.go", "symbol": "total"}`,
 		func(ix *index.Index, in relatedIn) (string, error) {
-			return ix.Related(in.File, in.Symbol, int(in.Budget))
+			return ix.Related(string(in.File), string(in.Symbol), int(in.Budget))
 		})
 	add(s, l, "outline", "Parts of a file",
 		"List the functions, classes and constants of one file with line ranges. Use it instead of reading a long file.",
-		func(ix *index.Index, in outlineIn) (string, error) { return ix.Outline(in.File, int(in.Budget)) })
+		`{"file": "src/order.go"}`,
+		func(ix *index.Index, in outlineIn) (string, error) {
+			return ix.Outline(string(in.File), int(in.Budget))
+		})
 	go func() { // build the index while the agent is still thinking
 		defer func() { _ = recover() }() // the first question reports the problem, and the server lives on
 		if ix, err := l.get(); err == nil {
@@ -184,28 +223,40 @@ func New(dir, version string) *mcp.Server {
 	return s
 }
 
-func add[In any](s *mcp.Server, l *lazy, name, title, desc string, f func(*index.Index, In) (string, error)) {
+func add[In any](s *mcp.Server, l *lazy, name, title, desc, example string, f func(*index.Index, In) (string, error)) {
 	closed := false
 	t := &mcp.Tool{Name: name, Title: title, Description: desc, InputSchema: schema[In](),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closed}}
 	if name == "find_context" {
 		t.Meta = mcp.Meta{"anthropic/alwaysLoad": true} // Claude Code otherwise hides it behind a tool search
 	}
-	mcp.AddTool(s, t, func(_ context.Context, _ *mcp.CallToolRequest, in In) (res *mcp.CallToolResult, _ any, _ error) {
+	s.AddTool(t, func(ctx context.Context, r *mcp.CallToolRequest) (res *mcp.CallToolResult, _ error) {
 		defer func() {
 			if r := recover(); r != nil {
 				res = answer("internal error; use grep for this question", true)
 			}
 		}()
+		var in In
+		if b := r.Params.Arguments; len(b) > 0 && json.Unmarshal(b, &in) != nil { // without arguments the tool says what it needs
+			return answer("The arguments must be one JSON object, for example "+example, true), nil
+		}
+		select {
+		case l.turn <- struct{}{}:
+			defer func() { <-l.turn }()
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			return answer("cancelled", true), nil
+		}
 		ix, err := l.get()
 		if err != nil {
-			return answer(text.Mask(err.Error()), true), nil, nil
+			return answer(text.Mask(err.Error()), true), nil
 		}
 		out, err := f(ix, in)
 		if err != nil {
-			return answer(text.Mask(err.Error()), true), nil, nil
+			return answer(text.Mask(err.Error()), true), nil
 		}
-		return answer(out, false), nil, nil
+		return answer(out, false), nil
 	})
 }
 
@@ -215,5 +266,40 @@ func answer(s string, isErr bool) *mcp.CallToolResult {
 
 // Serve runs the server until the client closes stdin.
 func Serve(ctx context.Context, dir, version string) error {
-	return New(dir, version).Run(ctx, &mcp.StdioTransport{})
+	return New(dir, version).Run(ctx, &mcp.IOTransport{Reader: &lines{r: bufio.NewReader(os.Stdin)}, Writer: os.Stdout, MaxLineLength: -1})
 }
+
+// lines hands on the lines that hold a message. The SDK ends the session at the
+// first one that does not, and the agent would be left without a server.
+type lines struct {
+	r    *bufio.Reader
+	left []byte
+}
+
+// Read implements io.Reader.
+func (l *lines) Read(p []byte) (int, error) {
+	for len(l.left) == 0 {
+		b, err := l.r.ReadBytes('\n')
+		b = bytes.TrimSpace(bytes.TrimPrefix(b, []byte("\ufeff")))
+		var all []json.RawMessage
+		if json.Unmarshal(b, &all) != nil { // not a batch, which the newer versions of the protocol do not have
+			all = []json.RawMessage{b}
+		}
+		for _, m := range all {
+			if _, err := jsonrpc.DecodeMessage(m); err == nil && json.Valid(m) {
+				l.left = append(append(l.left, m...), '\n')
+			} else if len(m) > 0 {
+				fmt.Fprintln(os.Stderr, "repokin: left out a line that is no MCP message")
+			}
+		}
+		if err != nil && len(l.left) == 0 {
+			return 0, err
+		}
+	}
+	n := copy(p, l.left)
+	l.left = l.left[n:]
+	return n, nil
+}
+
+// Close implements io.Closer.
+func (l *lines) Close() error { return os.Stdin.Close() }
