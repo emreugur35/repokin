@@ -352,6 +352,21 @@ func importLines(lines []string) []bool {
 	return in
 }
 
+// header reports whether a line at the top of a file only names its package or others.
+func header(l string) bool {
+	if strings.ContainsAny(l, "(=") {
+		return false // using var scope = app.Services.CreateScope();
+	}
+	w, _, _ := strings.Cut(l, " ")
+	switch w {
+	case "using", "global", "namespace":
+		return strings.HasSuffix(strings.TrimSpace(l), ";") || w == "namespace"
+	case "package", "#include":
+		return true
+	}
+	return strings.HasPrefix(l, "export * from ")
+}
+
 func span(a, b int) string {
 	if a == b {
 		return fmt.Sprint(a)
@@ -581,20 +596,20 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 	if len(code) == 0 {
 		code, tests = tests, nil // the only lines there are
 	}
-	const same, more = "; a grep over them gives the same lines, apart from imports.", ". The list above is cut; a grep gives the rest."
+	const same, more = "; a grep over them gives the same lines, apart from imports.", ". The list above is cut and leaves out imports; a grep gives the rest."
 	head := fmt.Sprintf("searched: all %d indexed code files, whole word", len(ix.G.Files))
 	foot := outside()
 	if apart > 0 && apart < len(code) {
 		foot += fmt.Sprintf(" Files without a link to %s come last (%d); the name may mean something else there.", baseName(f.Path), apart)
 	}
 	docs := ""
-	if len(text.Split(symbol)) > 1 { // documents use a plain word in its ordinary sense
+	if len(text.Split(symbol)) > 1 { // documents and settings use a plain word in its ordinary sense
 		if docs = ix.places(symbol, ix.docFiles, false); docs != "" {
 			docs = text.Mask("documents: "+docs) + "\n"
 		}
-	}
-	if s := ix.places(symbol, ix.confFiles, false); s != "" {
-		docs += text.Mask("config files: "+s) + "\n"
+		if s := ix.places(symbol, ix.confFiles, false); s != "" {
+			docs += text.Mask("config files: "+s) + "\n"
+		}
 	}
 	p.left -= text.Tokens(docs + head + same + foot)
 	if p.print(code, tests) {

@@ -467,11 +467,11 @@ func project(p string) bool { return projectFile.MatchString(p) && !skipDir.Matc
 
 var tplDir = regexp.MustCompile(`(?:^|/)(?:templates?|views|layouts|partials|_includes|_layouts)/`)
 var skipDir = regexp.MustCompile(`(?:^|/)(?:vendor|node_modules|bower_components|dist|\.next|\.nuxt|\.svelte-kit|coverage|__pycache__|\.venv|venv|target|third_party)/|^public/(?:build|assets|plugins|css|js|fonts|vendor)/|(?:^|/)wp-(?:admin|includes)/`)
-var bundle = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|^_ide_helper|^CHANGELOG`)
-var skipName = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|\.generated\.|\.pb\.(?:go|gw\.go|cc|h)$|_pb2(?:_grpc)?\.pyi?$|\.(?:g|freezed|gr|mocks)\.dart$|^zz_generated\.|^_ide_helper|^CHANGELOG`)
+var bundle = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|^_ide_helper|^CHANGELOG(?:$|.*\.(?:mdx?|rst|txt)$)`)
+var skipName = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|\.generated\.|\.pb\.(?:go|gw\.go|cc|h)$|_pb2(?:_grpc)?\.pyi?$|\.(?:g|freezed|gr|mocks)\.dart$|^zz_generated\.|^_ide_helper|^CHANGELOG(?:$|.*\.(?:mdx?|rst|txt)$)`)
 
 // skipConf matches settings that no person wrote, or that are data of a test.
-var skipConf = regexp.MustCompile(`(?i)(?:^|/)(?:fixtures?|testdata|__snapshots__|snapshots|__mocks__|mocks|cassettes|golden|sboms?|\.idea|ISSUE_TEMPLATE|[^/]+\.(?:xcodeproj|xcworkspace|xcassets|docset)|res/(?:drawable|mipmap|anim|font)[^/]*)/|(?:^|[^/]*[.\-_])lock\.(?:json|ya?ml|toml)$|(?:^|/)(?:npm-shrinkwrap\.json|\d+_snapshot\.json|key-[0-9a-f\-]{36}\.xml|google-services\.json|[^/]*\.Shipped\.txt|generated[^/]*)$|baseline[^/]*\.(?:neon|xml|ya?ml)$|\.tfvars$`)
+var skipConf = regexp.MustCompile(`(?i)(?:^|/)(?:fixtures?|testdata|__snapshots__|snapshots|__mocks__|mocks|cassettes|golden|sboms?|\.idea|ISSUE_TEMPLATE|[^/]+\.(?:xcodeproj|xcworkspace|xcassets|docset)|res/(?:drawable|mipmap|anim|font)[^/]*)/|(?:^|[^/]*[.\-_])lock\.(?:json|ya?ml|toml)$|(?:^|/)(?:npm-shrinkwrap\.json|\d+_snapshot\.json|key-[0-9a-f\-]{36}\.xml|google-services\.json|[^/]*\.Shipped\.txt|generated[^/]*)$|(?:^|[/._\-])baseline[^/]*\.(?:neon|xml|ya?ml)$|\.tfvars$`)
 
 // secretName matches files that hold credentials by convention. They are never opened.
 var secretName = regexp.MustCompile(`(?i)^\.env|\.env(?:\.|$)|^wp-config|^\.?(?:npmrc|netrc|htpasswd|pgpass|pypirc)$|^auth\.json$|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|sql|sqlite|sqlite3|db|dump|bak)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^(?:credentials?|secrets?|service[-_]?account[\w\-]*)\.(?:json|ya?ml|toml|ini|txt|md|php|py|js|ts)$`)

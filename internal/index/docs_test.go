@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A document that names the files of the project is quoted in full. One for users
@@ -59,6 +60,11 @@ func TestTitle(t *testing.T) {
 		if got := title(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+	at := time.Now()
+	title(strings.Repeat("[`<{:", 80_000))
+	if d := time.Since(at); d > time.Second {
+		t.Errorf("a long heading took %v", d)
 	}
 }
 

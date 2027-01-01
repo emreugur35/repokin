@@ -157,6 +157,24 @@ func TestUsageNamesEveryPlace(t *testing.T) {
 	}
 }
 
+// Documents and settings use a plain word in its ordinary sense, and a sentence can begin with "use".
+func TestPlacesOutsideCode(t *testing.T) {
+	ix := project(t, map[string]string{
+		"src/cart.py":  "def run(x):\n    return x\n\ndef run_checkout(x):\n    return run(x)\n",
+		"ci.yml":       "steps:\n  - run: run_checkout\n",
+		"docs/cart.md": "# Cart\n\nuse run_checkout at the end.\n\nThen run_checkout sends a mail.\n",
+	})
+	for name, no := range map[string]string{"run": "config files", "run_checkout": "nothing"} {
+		s, err := ix.Related("src/cart.py", name, 0)
+		if err != nil || strings.Contains(s, no) {
+			t.Errorf("%v %s", err, s)
+		}
+		if name == "run_checkout" {
+			wants(t, s, "config files: ci.yml:2", "documents: docs/cart.md:3,5")
+		}
+	}
+}
+
 // A pattern for secrets may need the end of a value, so a long line is masked before it is cut.
 func TestLongLineIsMaskedFirst(t *testing.T) {
 	ix := project(t, map[string]string{"settings.php": "<?php\nfunction shop_database() {\n    return ['name' => '" + strings.Repeat("shop ", 52) + "', 'dsn' => 'mysql://shop:hunter2hunter2@db/x'];\n}\n"})

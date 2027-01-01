@@ -60,6 +60,25 @@ var (
 	sbom   = regexp.MustCompile(`"(?:bomFormat|spdxVersion|@context)"`)
 )
 
+var (
+	kindSecret = regexp.MustCompile(`(?:^|[\s{,])["']?kind["']?\s*:\s*["']?Secret["']?\s*(?:[,}#].*)?$`)
+	dataOf     = regexp.MustCompile(`(?:^|[\s{,])["']?(?:data|stringData)["']?\s*:`)
+)
+
+// manifest reports whether a file holds a Secret of Kubernetes with its data, also inside of a list.
+func manifest(src string) bool {
+	if !strings.Contains(src, "Secret") || !strings.Contains(src, "ata") {
+		return false
+	}
+	kind, data := false, false
+	for l := range strings.Lines(src) {
+		l = strings.TrimRight(l, "\r\n")
+		kind = kind || strings.Contains(l, "Secret") && kindSecret.MatchString(l)
+		data = data || strings.Contains(l, "ata") && dataOf.MatchString(l)
+	}
+	return kind && data
+}
+
 // maxConf is the size from which a settings file is data.
 const maxConf = 130_000
 
@@ -67,14 +86,17 @@ const maxConf = 130_000
 // output of a program instead of something that a person wrote.
 func Data(p, src string) bool {
 	head := src[:min(len(src), 600)]
-	if len(src) > maxConf || madeBy.MatchString(head) || len(src) > 2000 && len(src)/(strings.Count(src, "\n")+1) > 160 {
+	if len(src) > maxConf && !strings.HasSuffix(p, ".yml") && !strings.HasSuffix(p, ".yaml") || madeBy.MatchString(head) || len(src) > 2000 && len(src)/(strings.Count(src, "\n")+1) > 160 {
+		return true
+	}
+	if manifest(src) {
 		return true
 	}
 	switch strings.ToLower(path.Ext(p)) {
 	case ".json", ".jsonc", ".json5", ".arb":
 		return !strings.HasPrefix(strings.TrimSpace(stripComments(head)), "{") || sbom.MatchString(head)
 	case ".yml", ".yaml":
-		return strings.Contains("\n"+src, "\nkind: Secret\n") || strings.Contains(src, "\nsops:")
+		return strings.Contains(src, "\nsops:")
 	case ".sql":
 		return rows(src)
 	}
@@ -96,7 +118,10 @@ func stripComments(s string) string {
 func rows(src string) bool {
 	for _, l := range strings.Split(strings.ToLower(src), "\n") {
 		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "copy ") && strings.Contains(l, "from stdin") || strings.HasPrefix(l, "insert into ") && !strings.Contains(l, "$1") && !strings.Contains(l, "select") {
+		if strings.Contains(l, "schema_migrations") { // the versions at the end of every structure.sql
+			continue
+		}
+		if strings.HasPrefix(l, "copy ") && strings.Contains(l, "from stdin") || (strings.HasPrefix(l+" ", "insert into ") || strings.HasPrefix(l+" ", "replace into ")) && !strings.Contains(l, "$1") && !strings.Contains(l, "select") {
 			return true
 		}
 	}

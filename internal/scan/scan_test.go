@@ -18,13 +18,14 @@ func TestWanted(t *testing.T) {
 		"service-account-x.json", "deploy.key", "db/dump.sql", ".aws/config.py", ".npmrc", "vendor/a/b.php", "node_modules/x/i.js", "public/build/a.js", "a.min.js", "logo.png",
 		"lib/order.g.dart", "lib/order.freezed.dart", "api/order_pb2.py", "api/order.pb.h", "api/v1/zz_generated.deepcopy.go",
 		"api/.env.example.local", "secrets.yml", "backup/orders.sql", "prod.tfvars", "package-lock.json", "web/pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "tests/fixtures/a.yml", "src/__snapshots__/a.json",
-		"baseline.neon", "LICENSE", "src/bin/shop.exe"} {
+		"baseline.neon", "phpstan-baseline.neon", "web/CHANGELOG.md", "CHANGELOG-2.x.md", "CHANGELOG", "LICENSE", "src/bin/shop.exe"} {
 		if Wanted(p) {
 			t.Errorf("%s must not be read", p)
 		}
 	}
 	for _, p := range []string{"app/Services/SecretService.php", "config/auth.php", "resources/js/env.ts", "docs/README.md", "main.go",
-		".env.example", "api/production.env.sample", "db/migrations/0001_orders.sql", "db/schema.sql", ".github/workflows/ci.yml", "package.json", "Makefile", "docker/Dockerfile", "docs/guide.rst", "bin/shop"} {
+		".env.example", "api/production.env.sample", "db/migrations/0001_orders.sql", "db/schema.sql", ".github/workflows/ci.yml", "package.json", "Makefile", "docker/Dockerfile", "docs/guide.rst", "bin/shop",
+		"src/ChangelogEntry.vue", "changelog.go", "changelog_config.json", ".github/workflows/updateBaselines.yml"} {
 		if !Wanted(p) {
 			t.Errorf("%s should be read", p)
 		}

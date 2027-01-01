@@ -190,6 +190,9 @@ func (t *topic) rate(s *searched, asked map[string]bool) {
 		}
 	}
 	taken := importLines(lines)
+	for i, l := range lines {
+		taken[i] = taken[i] || header(l)
+	}
 	best := 0.
 	for _, y := range f.Syms {
 		if skipped(f, y) || y.Start > len(lines) {

@@ -273,6 +273,7 @@ func (ix *Index) fitting(f *x.File, q question) ([]part, float64) {
 				continue
 			}
 			seen := slices.Clone(outer)
+			var top candidate         // one run for each start, or a file of short lines gives a million of them
 			for n, j := range l[a:] { // neighbours only in a block that is too long to be shown
 				b := bl[j]
 				if n > 0 && (!long || b.to-from >= confRun) {
@@ -292,7 +293,12 @@ func (ix *Index) fitting(f *x.File, q question) ([]part, float64) {
 				}
 				rows, full := float64(b.to-from+1), float64(hits[b.to+1]-hits[from])
 				v := share + dense*min(1, full/5)*full/rows
-				found = append(found, candidate{part{from: from, to: b.to, v: v}, share})
+				if v > top.v {
+					top = candidate{part{from: from, to: b.to, v: v}, share}
+				}
+			}
+			if top.v > 0 {
+				found = append(found, top)
 			}
 		}
 	}
@@ -316,10 +322,20 @@ func (ix *Index) fitting(f *x.File, q question) ([]part, float64) {
 // widen takes in the block around a few lines when it is short, and the comment above.
 func widen(bl []block, lines []string, from, to int) (int, int) {
 	if len(lines) <= confRows {
+		at := from
+		for from = 0; from < at && strings.HasPrefix(lines[from], "<?xml"); {
+			from++
+		}
+		if from < at && strings.HasPrefix(lines[from], "<!--") { // a licence
+			for from < at && !strings.Contains(lines[from], "-->") {
+				from++
+			}
+			from++
+		}
 		for to = len(lines) - 1; to > 0 && strings.TrimSpace(lines[to]) == ""; {
 			to--
 		}
-		return 0, to
+		return min(from, at), to
 	}
 	for k := len(bl) - 1; k >= 0; k-- {
 		if b := bl[k]; b.from <= from && b.to >= to && b.to-b.from < confSmall {
@@ -332,16 +348,16 @@ func widen(bl []block, lines []string, from, to int) (int, int) {
 	return from, to
 }
 
-// blockName names a block by its first line that says something, or by its comment.
-func blockName(lines []string) string {
-	said := ""
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		note := comment("conf", l) || strings.HasPrefix(l, ";") || strings.HasPrefix(l, "<!--")
-		if len(l) < 2 || l == ".TP" || note && said != "" {
+// blockName names the block of the lines from a to b by its first line that says something, or by its comment.
+func blockName(lines []string, a, b int) string {
+	said, open := "", false // open: inside <!-- -->
+	for i := a; i < b; i++ {
+		l := strings.TrimSpace(lines[i])
+		note := open || comment("conf", l) || strings.HasPrefix(l, ";") || strings.HasPrefix(l, "<!--")
+		if open = (open || strings.HasPrefix(l, "<!--")) && !strings.Contains(l, "-->"); len(l) < 2 || l == ".TP" || strings.HasPrefix(l, "<?xml") || note && said != "" {
 			continue
 		}
-		if l = strings.ReplaceAll(text.MaskConf(l), "\"", ""); strings.HasPrefix(l, ".") { // a manual page
+		if l = strings.ReplaceAll(strings.TrimSpace(maskFor("conf", lines, i)), "\"", ""); strings.HasPrefix(l, ".") { // a manual page
 			_, l, _ = strings.Cut(strings.ReplaceAll(l, "\\", ""), " ")
 		} else {
 			name, _, closed := strings.Cut(l, "</")
@@ -410,7 +426,7 @@ func (ix *Index) searchConf(keywords, words []string) []confHit {
 		lines := ix.source(out[n].f.Path)
 		for k := range out[n].parts {
 			if r := &out[n].parts[k]; r.to <= len(lines) { // it may have changed since
-				r.name = blockName(lines[r.from-1 : r.to])
+				r.name = blockName(lines, r.from-1, r.to)
 			}
 		}
 		n++
@@ -466,7 +482,7 @@ func (ix *Index) outlineConf(p *page, f *x.File) {
 	}
 	left := 0
 	for _, b := range bl {
-		t := blockName(lines[b.from : b.to+1])
+		t := blockName(lines, b.from, b.to+1)
 		if b.up != up || t == "" || b.to == b.from && comment("conf", lines[b.from]) {
 			continue
 		}

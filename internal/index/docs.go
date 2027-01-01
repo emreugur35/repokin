@@ -184,8 +184,9 @@ func (ix *Index) window(lines []string, s part, q []string, size, tokens int) (i
 var markup = regexp.MustCompile("<[^>]*>|\\{[:#][^}]*\\}|\\]\\([^)]*\\)|[\\[`*]")
 
 // title is a heading without links, tags and anchors, and not too long for a list.
+// The pattern would need minutes for a heading of 400 kB.
 func title(s string) string {
-	s = strings.Join(strings.Fields(markup.ReplaceAllString(s, "")), " ")
+	s = strings.Join(strings.Fields(markup.ReplaceAllString(strings.ToValidUTF8(s[:min(len(s), 500)], ""), "")), " ")
 	if r := []rune(s); len(r) > 50 {
 		s = strings.TrimSpace(string(r[:50])) + "..."
 	}

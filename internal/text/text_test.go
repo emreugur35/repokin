@@ -85,6 +85,8 @@ func TestMoreSecrets(t *testing.T) {
 func TestMaskConf(t *testing.T) {
 	for _, s := range []string{
 		"<password>hunterhunter</password>", `<add key="ApiKey" value="hunter2hunter2" />`, `<string name="maps_key">hunter2hunter2</string>`, "STRIPE_KEY=hunter2hunter2", "  cookie_secret: hunter2hunter2",
+		"DB_PASS=s3same7", "password: hunter", "ENV DB_PASSWORD hunter22", "CREATE USER shop IDENTIFIED BY 'hunter';", "CREATE LOGIN shop WITH PASSWORD = N'hunterhunter'", `<shop.pass>hunter22</shop.pass>`, `<shop.token><![CDATA[hunter22]]>`,
+		`<string name="maps_key" translatable="false">hunter2hunter2</string>`, `{ "name": "DB_PASSWORD", "value": "hunterhunter" }`, `<key>ShopApiKey</key><string>hunter2hunter2</string>`, "run: sqlcmd -U sa -P 'hunter2hunter2'",
 		"DB_PASSWORD=hunterhunter", "export MAIL_TOKEN='hunter2hunter2'", `"apiKey": "hunter2hunter2",`, "spring.datasource.password=hunterhunter", "- REDIS_PASSWORD=hunterhunter",
 	} {
 		if m := MaskConf(s); strings.Contains(m, "hunter") || !strings.Contains(m, "[masked]") {
@@ -93,10 +95,43 @@ func TestMaskConf(t *testing.T) {
 	}
 	for _, s := range []string{
 		"  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "key: ${{ runner.os }}-node-${{ hashFiles('x') }}", "cache-key: node-modules", "secrets: inherit", "id-token: write", `"private": "packages/app1"`, "APP_KEY=", "access: public",
+		"GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}", `"js-tokens": "^4.0.0"`, `"passport-local": "^1.0.0-beta.2"`, "ACCESS_TOKEN_TTL=864000000", "DB_PASSWORD_FILE=/run/secrets/db2_password", "PASSENGER_VERSION=6.0.20-rc1", "password: string", "password text NOT NULL",
 	} {
 		if m := MaskConf(s); m != s {
 			t.Errorf("%q became %q", s, m)
 		}
+	}
+}
+
+// In a file of settings the name and the value can stand on different lines.
+func TestMaskLine(t *testing.T) {
+	for src, want := range map[string]string{
+		"- name: DB_PASSWORD\n  value: hunter22":                                "  value: [masked]",
+		"- value: \"hunter22\"\n  name: DB_PASSWORD":                            "  name: DB_PASSWORD",
+		"<key>ShopToken</key>\n<string>hunter22</string>":                       "<string>[masked]</string>",
+		"<key>ShopVersion</key>\n<string>1.4.22</string>":                       "<string>1.4.22</string>",
+		"<name>shop.password</name>\n<value>hunterhunter</value>":               "<value>[masked]</value>",
+		"password: |\n  hunter22":                                               "  [masked]",
+		"api_keys:\n  - first\n  - hunter22":                                    "  - [masked]",
+		"api_keys:\n- hunter22":                                                 "- [masked]",
+		"secret = \"\"\"\nhunter22":                                             "[masked]",
+		"shop.password=\\\n  hunter22":                                          "  [masked]",
+		"\"Jwt\": {\n  \"Issuer\": \"shop\",\n  \"Key\": \"hunter22hunter\"":    "  \"Key\": \"[masked]\"",
+		"variable \"db_password\" {\n  type = string\n  default = \"hunter22\"": "  default = \"[masked]\"",
+		"a: 1\ntokens: [\"hunter22\", \"hunter33\"]":                            "tokens: [\"[masked]\", \"[masked]\"]",
+		// What stands below an empty secret has a name of its own.
+		"S3_SECRET_KEY=\nS3_TIMEOUT=60000000":           "S3_TIMEOUT=60000000",
+		"github-token:\n  description: \"Token 2\"":     "  description: \"Token 2\"",
+		"secrets:\n  - db_password2":                    "  - db_password2",
+		"env:\n  - name: SHOP_URL\n    value: shop2345": "    value: shop2345",
+	} {
+		lines := strings.Split(src, "\n")
+		if i := len(lines) - 1; MaskLine(lines[i], lines, i) != want {
+			t.Errorf("%q became %q", src, MaskLine(lines[i], lines, i))
+		}
+	}
+	if lines := []string{"- value: hunter22", "  name: DB_PASSWORD"}; MaskLine(lines[0], lines, 0) != "- value: [masked]" {
+		t.Errorf("the name below is not seen: %q", MaskLine(lines[0], lines, 0))
 	}
 }
 

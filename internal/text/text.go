@@ -201,7 +201,7 @@ var secrets = []struct {
 	has string
 	*regexp.Regexp
 }{
-	{"PRIVATE KEY-----", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)},
+	{"PRIVATE KEY", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)`)},
 	{"$", regexp.MustCompile(`\$(?:2[abxy]|apr1|[156]|argon2id?)\$[\w./$=,+]{20,}`)}, // the hash of a password
 	{"https://", regexp.MustCompile(`https://(?:hooks\.slack\.com/(?:services|workflows|triggers)|(?:\w+\.)?discord(?:app)?\.com/api/webhooks|hooks\.zapier\.com/hooks/catch|\w+\.webhook\.office\.com/webhookb2)/[\w/@\-]{12,}`)},
 	{" ", regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/\-]{16,}=*`)},
@@ -262,13 +262,13 @@ var (
 		`|_?(?:(?:your|new|old|current|confirm|set|reset|access|refresh|id|csrf|session|client|auth|api|private|user|credentials?)[-_])+(?:password|token|secret|key)[12]?` +
 		`|(?-i:(?:[A-Z][A-Z0-9]*[_\-])*(?:SECRET|KEY|TOKEN|PASSWORD|FILE|ENDPOINT)[!?)\]}]*)` +
 		`|https?://[\w.\-/{}$:]+|[#.]{0,2}(?:/[A-Za-z_.\-]+)+/?|[+.][A-Za-z_.()\[\]]+[+(]|\.\$[A-Za-z_()\[\]>\-]+)$`)
-	hole = regexp.MustCompile(`[#$]\{[^{}:\-]*(?:\}|$)|\$\([^)]*(?:\)|$)|\$[A-Z_]{3,}\b|^\{[A-Za-z_\-]*(?:\.[\w.\-]+|(?i:secret|token|key|password))\}|%[sdqv]\b|^%env\(.*|^</?[A-Za-z][A-Za-z \-]*(?:>|$)|^%\}.*`)
+	hole = regexp.MustCompile(`\$\{\{[^{}]*\}\}|[#$]\{[^{}:\-]*(?:\}|$)|\$\([^)]*(?:\)|$)|\$[A-Z_]{3,}\b|^\{[A-Za-z_\-]*(?:\.[\w.\-]+|(?i:secret|token|key|password))\}|%[sdqv]\b|^%env\(.*|^</?[A-Za-z][A-Za-z \-]*(?:>|$)|^%\}.*`)
 )
 
 // harmless reports whether a value is no credential but a name or an expression.
 func harmless(v string) bool {
 	rest := hole.ReplaceAllString(v, "")
-	return rule.MatchString(v) || rest != v && (len(rest) < 6 || rule.MatchString("https://x"+rest))
+	return rule.MatchString(v) || version.MatchString(v) || rest != v && (len(rest) < 6 || rule.MatchString("https://x"+rest))
 }
 
 // A string given to a name that holds a secret, in any language:
@@ -298,7 +298,7 @@ func phrase(v string) bool {
 var message = regexp.MustCompile(`(?i)\b(?:password|token|secret|key|please|enter|your|must|is|are|not|required|invalid|for|the|with)\b`)
 
 // What stands before a credential without a sign: a header, a flag, a tag, PASSWORD 'x'.
-var header = regexp.MustCompile(`(?i)(\b(?:bearer|basic|requirepass)\s+|\bauthorization["']?\]?\s*[:,=]\s*["']?(?:token\s+)?|<[\w:.\-]*(?:password|token|secret|key)>|\bmysql\w*\b[^|]{0,60}?\s-p["']?|(?:^|\s)(?:-u|--user)[\s=]*["']?[\w.\-@]+:|(?:^|\s)--[\w\-]*(?:password|token|secret|key)\s+["']?|\b[\w\-]*(?:password|token|secret|key|identified by)\s+["']|\b(?:login|sshpass)\b.{0,60}?\s-p\s*["']?|\b(?:password|passwort|passphrase|token|secret|key) is:? [` + "`" + `"'*]+)([^\s"'` + "`" + `<>$(){}\[\],;|]{8,})`)
+var header = regexp.MustCompile(`(?i)(\b(?:bearer|basic|requirepass)\s+|\bauthorization["']?\]?\s*[:,=]\s*["']?(?:token\s+)?|<[\w:.\-]*(?:password|token|secret|key)>|\bmysql\w*\b[^|]{0,60}?\s-p["']?|(?:^|\s)(?:-u|--user)[\s=]*["']?[\w.\-@]+:|(?:^|\s)--[\w\-]*(?:password|token|secret|key)\s+["']?|\b[\w\-]*(?:password|token|secret|key|identified by)\s+["']|\b(?:login|sshpass|sqlcmd|twine|dev-certs)\b.{0,60}?\s-p\s*["']?|\b(?:password|passwort|passphrase|token|secret|key) is:? [` + "`" + `"'*]+)([^\s"'` + "`" + `<>$(){}\[\],;|]{8,})`)
 
 // maskLiterals hides string values that are given to such a name.
 func maskLiterals(s string) string {
@@ -385,7 +385,7 @@ func mask(s string, set, expr *regexp.Regexp) string {
 var hints [256][]string // by their first byte
 
 func init() {
-	for _, n := range strings.Fields("pass pwd pw parola senha secret salt sifre şifre token key auth credential contrase identified bearer basic login mysql curl jwt hmac cookie -u") {
+	for _, n := range strings.Fields("pass pwd pw parola senha secret salt sifre şifre token key auth credential contrase identified bearer basic login mysql curl jwt hmac dsn cookie sqlcmd twine dev-certs -u") {
 		hints[n[0]] = append(hints[n[0]], n)
 	}
 }
@@ -498,28 +498,3 @@ var (
 	part = regexp.MustCompile(`[\w\-]{16,}`)            // of base64, or of a path
 	name = regexp.MustCompile(`^(?:[tT]est|[bB]ase64)`) // in which digits are usual
 )
-
-var (
-	// A name that holds a secret and a value without quotes, as in .env.example or a compose file.
-	setting = regexp.MustCompile(`(?im)^([^\w\n]*(?:export\s+)?[\w.\-]*(?:pass|pwd|secret|token|credential|salt|dsn|(?:api|private|access|auth|app|account|encryption|signing|master|license|storage)[_.\-]?key|(?-i:[A-Z0-9]_KEY))[\w.\-]*["']?\s*[:=]\s*["']?)([^\s"'${}<>%]{8,})`)
-	// The same as an XML element or as two attributes.
-	element   = regexp.MustCompile(`(?i)(<[\w.:\-]*(?:password|passphrase|secret|token|key)(?:\s[^<>]*)?>\s*)([^<>${}\s]{6,})`)
-	attribute = regexp.MustCompile(`(?i)((?:key|name)="[\w.:\-]*(?:password|pwd|secret|token|key)"(?:\s+(?:\w+="[^"]*"\s+)*value="|>))([^"<${}]{6,})`)
-	pass      = regexp.MustCompile(`(?i)pass(?:word|phrase)`)
-)
-
-// MaskConf is Mask for settings, which give values in more ways than documents.
-func MaskConf(s string) string {
-	s = Mask(s)
-	s = element.ReplaceAllStringFunc(s, func(m string) string { return keepWords(element, m) })
-	s = attribute.ReplaceAllStringFunc(s, func(m string) string { return keepWords(attribute, m) })
-	return setting.ReplaceAllStringFunc(s, func(m string) string { return keepWords(setting, m) })
-}
-
-// keepWords hides the value of a match unless it is made of plain words, as in "cache-key: modules".
-func keepWords(r *regexp.Regexp, m string) string {
-	if g := r.FindStringSubmatch(m); strings.ContainsAny(g[2], "0123456789") || pass.MatchString(g[1]) {
-		return g[1] + "[masked]"
-	}
-	return m
-}

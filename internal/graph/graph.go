@@ -2,6 +2,7 @@
 package graph
 
 import (
+	"cmp"
 	"maps"
 	"math"
 	"path"
@@ -708,7 +709,9 @@ func (g *Graph) cochange(commits [][]string) {
 			}
 		}
 	}
-	for k, n := range pair {
+	keys := slices.SortedFunc(maps.Keys(pair), func(a, b [2]int) int { return cmp.Or(a[0]-b[0], a[1]-b[1]) })
+	for _, k := range keys { // in this order, or the links would change from one start to the next
+		n := pair[k]
 		if n < 2 {
 			continue
 		}

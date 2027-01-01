@@ -101,6 +101,16 @@ func TestConfigFilesAnswer(t *testing.T) {
 	}
 }
 
+// A short file is quoted whole, but not its licence.
+func TestLicenceIsNotQuoted(t *testing.T) {
+	ix := project(t, map[string]string{"a.go": "package a\n", "res/values/strings.xml": "<?xml version=\"1.0\"?>\n<!--\n  Copyright of nobody\n-->\n<resources>\n  <string name=\"basket_empty\">Your basket is empty</string>\n</resources>\n"})
+	s := find(t, ix, "basket is empty")
+	wants(t, s, "== res/values/strings.xml 5-7 resources", "6   <string name=")
+	if strings.Contains(s, "Copyright") {
+		t.Errorf("%s", s)
+	}
+}
+
 // What the answers say about the search has to hold for the config files too.
 func TestConfigFilesInStatements(t *testing.T) {
 	r, ix := harbor(t)
@@ -142,9 +152,11 @@ func TestBlocks(t *testing.T) {
 func TestTitles(t *testing.T) {
 	for src, want := range map[string]string{
 		"  - name: \"Build it\"": "Build it", "{\n  \"scripts\": {": "scripts", "<id>shop</id>": "id shop", "# Mail\nHOST=a": "HOST=a", "# Mail\n#": "Mail", "}\n": "", "\"\"\n[]\n.\n- \n\u200b\u200b": "",
+		"<?xml version=\"1.0\"?>\n<!--\n  Licence\n-->\n<resources>": "resources", "<key>ShopToken</key>\n<string>hunter22</string>": "key ShopToken",
 		".TP\n.BR \\-\\-type \" kind\"": "--type kind", "API_TOKEN: hunter2hunter2": "API_TOKEN: [masked]", "[profile.release]": "profile.release",
 	} {
-		if s := blockName(strings.Split(src, "\n")); s != want {
+		lines := strings.Split(src, "\n")
+		if s := blockName(lines, 0, len(lines)); s != want {
 			t.Errorf("%q: %q, want %q", src, s, want)
 		}
 	}
@@ -171,15 +183,16 @@ func TestChoiceOfConfigFiles(t *testing.T) {
 
 // Any file can be broken or made to hang the program.
 func TestHostileConfigFiles(t *testing.T) {
-	deep, wide := "", ""
+	deep, wide, many := "", "", "mail:\n"
 	for i := range 480 {
 		deep += strings.Repeat(" ", i) + "mail:\n"
 	}
 	for range 9000 {
 		wide += "mail: host\n"
+		many += "  mail: host\n"
 	}
 	ix := project(t, map[string]string{
-		"a.go": "package a\n\nfunc mailHost() {}\n", "deep.yml": deep, "wide.yml": wide, "odd.yml": "\f\n\v\nmail: \xff\xfe host\n- \n}\n]\n.\n",
+		"a.go": "package a\n\nfunc mailHost() {}\n", "deep.yml": deep, "wide.yml": wide, "many.yml": many, "odd.yml": "\f\n\v\nmail: \xff\xfe host\n- \n}\n]\n.\n",
 		"odd.toml": "[\n[mail\nhost", "odd.1": ".\n.SH\n.TP\nmail host\n", "odd.json": "{\n}\n}\n]\nmail host\n{", "bin/mail": "#!", "Dockerfile": "FROM\nRUN mail host\n",
 	})
 	at := time.Now()

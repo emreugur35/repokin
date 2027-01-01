@@ -22,6 +22,7 @@ const (
 	shortTokens = 1300 // the same behind a list of lines
 	openTokens  = 900  // the opening of a longer document
 	docTokens   = 450  // each further section
+	restLines   = 3    // a part is not cut for so few lines
 	lineChars   = 300  // longer code lines are generated or data
 )
 
@@ -80,7 +81,11 @@ func (p *page) code(list []Hit, t *topic, shown map[int][]part) bool {
 			name += " (inside " + c.in + ")"
 		}
 		b := &page{left: p.left}
+		end := c.to
 		if c.to = b.excerpt(s.f, name, s.lines, c.from, c.to, limit); c.to == 0 { // the rest was cut
+			continue
+		}
+		if p.left < limit && float64(c.to-c.from+1) < .5*float64(end-c.from+1) {
 			continue
 		}
 		if c.name != "" {
@@ -236,7 +241,9 @@ func (ix *Index) source(path string) []string {
 }
 
 func keyFile(lines []string) bool {
-	return slices.ContainsFunc(lines, func(s string) bool { return strings.Contains(s, "PRIVATE KEY-----") })
+	return slices.ContainsFunc(lines, func(s string) bool {
+		return strings.Contains(s, "PRIVATE KEY-----") || strings.Contains(s, "PRIVATE KEY BLOCK-----")
+	})
 }
 
 // excerpt adds numbered lines of one file, as many as fit the limit and the page.
@@ -252,7 +259,10 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 	}
 	left := min(limit, p.left) - text.Tokens(head+name) - 12
 	var b strings.Builder
-	last := from - 1
+	last, used := from-1, text.Tokens(head+name)+20
+	if to-from-high < restLines {
+		high += restLines
+	}
 	for i := from; i <= to && (f.Lang == "doc" || i < from+high); i++ {
 		l := strings.TrimRight(maskFor(f.Lang, lines, i-1), " \t") // before the cut, as a pattern may need the end of a value
 		if f.Lang != "doc" && len(l) > lineChars {
@@ -263,9 +273,10 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 		}
 		l += "\n"
 		n := text.Tokens(l) + 1
-		if n > left {
+		if n > left && (to-i >= restLines || n > p.left-used) {
 			break
 		}
+		used += n
 		left -= n
 		b.WriteString(l)
 		last = i
@@ -293,11 +304,12 @@ func maskFor(lang string, lines []string, i int) string {
 	switch lang {
 	case "doc", "shell":
 		mask, most = text.Mask, 6*wholeTokens
-	case "conf":
-		mask = text.MaskConf
 	}
 	if len(line) > most { // nobody sees the rest, and a bundle of 400 kB in one line takes a second
 		line = strings.ToValidUTF8(line[:most], "")
+	}
+	if lang == "conf" {
+		return text.MaskLine(line, lines, i)
 	}
 	if i > 0 && strings.ContainsAny(line, "0123456789\"'`") { // a value can stand below its name
 		if name := strings.TrimRight(lines[i-1], " \t"); name != "" && len(name) < most && strings.ContainsAny(name[len(name)-1:], ":=(>") {

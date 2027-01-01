@@ -234,7 +234,7 @@ func (ix *Index) lookup(files []*x.File, match func(f *x.File, lines []string) [
 		secret := keyFile(lines)
 		out[i].file = files[i]
 		at := match(files[i], lines)
-		if len(at) > 0 {
+		if l := files[i].Lang; len(at) > 0 && l != "doc" && l != "conf" { // where a sentence can begin with "use"
 			in := importLines(lines)
 			if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return in[k] && !strings.ContainsAny(lines[k], "=;(") || imports(lines[k]) }); len(used) > 0 {
 				at = used // the import says nothing that the use does not say
@@ -509,7 +509,7 @@ func (ix *Index) rest() []string {
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
 // wordBlock lists every line that names a symbol or an option.
@@ -533,7 +533,7 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 		return false, false
 	}
 	head := fmt.Sprintf("\n== every line with %q: %d in %d code files, %d in tests", word, count(code), len(code), count(tests))
-	how := "whole word"
+	how := "whole word, imports left out"
 	if fold {
 		how += ", any case"
 	}

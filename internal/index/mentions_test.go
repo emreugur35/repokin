@@ -262,7 +262,7 @@ func TestCutListMakesNoClaim(t *testing.T) {
 	if err != nil || strings.Contains(s, "the same lines") {
 		t.Errorf("%v\n%s", err, s)
 	}
-	wants(t, s, "41 lines in 2 code files", "The list above is cut; a grep gives the rest.", "documents: docs/a.md:3\n")
+	wants(t, s, "41 lines in 2 code files", "The list above is cut and leaves out imports; a grep gives the rest.", "documents: docs/a.md:3\n")
 	if s := find(t, ix, "ship_order"); strings.Contains(s, "the same lines") || !strings.Contains(s, "41 in 2 code files") {
 		t.Errorf("%s", s)
 	}
