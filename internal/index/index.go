@@ -360,6 +360,8 @@ type weights struct {
 	names      map[string]float64 // words of the path and of the symbols or headings
 	words      map[string]int     // words of the content
 	name, full float64            // sum of the weights, without and with the content
+	path       []string           // words of the file name and its folder
+	aside      bool               // an example, a fixture and the like
 }
 
 func newBM25(files []weights, content bool) *bm25 {
@@ -390,7 +392,7 @@ func weigh(f *x.File) weights {
 			words(v, s.Name, 2)
 		}
 	}
-	all := weights{names: v, words: f.Words}
+	all := weights{names: v, words: f.Words, path: text.Split(baseName(f.Path) + " " + path.Base(path.Dir(f.Path))), aside: side.MatchString(f.Path)}
 	sum := func(s *float64, tf float64) { *s += math.Round(tf*1024) / 1024 } // exact, so the order of the map does not matter
 	for w, tf := range v {
 		sum(&all.name, tf)
@@ -447,9 +449,11 @@ func (b *bm25) has(w string, doc int) bool {
 	return k < len(l) && l[k].doc == doc
 }
 
-// score returns the BM25 scores for the words, scaled so that the best is 1.
-func (b *bm25) score(q []string) map[int]float64 {
-	s := map[int]float64{}
+// score returns the BM25 score of every file for the words, scaled so that the
+// best is 1. It is 0 for a file without any of them. With up to MaxFiles files an
+// array beats a map ten times, and also WAND and MaxScore, which skip files.
+func (b *bm25) score(q []string) []float64 {
+	s := make([]float64, len(b.files))
 	top := 1e-9
 	for _, w := range q {
 		idf := b.idf(w)
@@ -458,8 +462,8 @@ func (b *bm25) score(q []string) map[int]float64 {
 			top = max(top, s[p.doc])
 		}
 	}
-	for k := range s {
-		s[k] /= top
+	for i := range s {
+		s[i] /= top
 	}
 	return s
 }
@@ -471,59 +475,63 @@ type Hit struct {
 	Why   string // set when the file was reached through a link
 }
 
+// best returns the files with a score, the best first.
+func best(s []float64) []Hit {
+	out := make([]Hit, 0, len(s))
+	for i, v := range s {
+		if v > 0 {
+			out = append(out, Hit{I: i, Score: v})
+		}
+	}
+	return order(out)
+}
+
 func ranked(s map[int]float64) []Hit {
 	out := make([]Hit, 0, len(s))
 	for i, v := range s {
-		out = append(out, Hit{I: i, Score: math.Round(v*1e9) / 1e9}) // sums in another order differ in the last digits
+		out = append(out, Hit{I: i, Score: v})
 	}
-	sort.Slice(out, func(a, b int) bool {
-		if out[a].Score != out[b].Score {
-			return out[a].Score > out[b].Score
-		}
-		return out[a].I < out[b].I
-	})
-	return out
+	return order(out)
+}
+
+func order(l []Hit) []Hit {
+	for i, h := range l {
+		l[i].Score = math.Round(h.Score*1e9) / 1e9 // sums in another order differ in the last digits
+	}
+	slices.SortFunc(l, func(a, b Hit) int { return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.I, b.I)) })
+	return l
 }
 
 // Search ranks code files for the phrases: names and content by BM25, then one
 // step along the links of the best ten.
 func (ix *Index) Search(phrases []string) []Hit {
 	q := text.Query(phrases)
-	s := map[int]float64{}
 	for _, b := range [...]*bm25{ix.name, ix.full, ix.docs} {
 		clear(b.post)
 	}
-	for k, b := range [...]*bm25{ix.name, ix.full} {
-		w := nameOnly
-		if k == 1 {
-			w = 1 - w
-		}
-		for i, v := range b.score(q) {
-			s[i] += v * w
-		}
-	}
-	all := 0.
+	s := ix.name.score(q)
+	all, has := 0., make([]float64, len(s)) // search words, weighted by how rare they are
 	for _, w := range q {
-		all += ix.full.idf(w)
-	}
-	for i := range s {
-		has := 0.
-		for _, w := range q {
-			if ix.full.has(w, i) {
-				has += ix.full.idf(w)
-			}
+		v := ix.full.idf(w)
+		all += v
+		for _, p := range ix.full.with(w) {
+			has[p.doc] += v
 		}
-		s[i] *= math.Pow(has/all, coverage)
 	}
 	top := 0.
-	for _, v := range s {
-		top = max(top, v)
+	for i, v := range ix.full.score(q) {
+		if v > 0 {
+			s[i] = (nameOnly*s[i] + (1-nameOnly)*v) * math.Pow(has[i]/all, coverage)
+			top = max(top, s[i])
+		}
 	}
 	for i := range s {
-		p := ix.G.Files[i].Path
-		s[i] += inPath * top * inName(p, q)
-		if side.MatchString(p) {
-			s[i] *= aside
+		if s[i] > 0 {
+			f := &ix.full.files[i]
+			s[i] += inPath * top * f.inPath(q)
+			if f.aside {
+				s[i] *= aside
+			}
 		}
 	}
 	for _, p := range phrases { // an exact symbol name is the strongest hint there is
@@ -540,12 +548,12 @@ func (ix *Index) Search(phrases []string) []Hit {
 			}
 		}
 	}
-	r := ranked(s)
+	r := best(s)
 	if len(r) == 0 {
 		return nil
 	}
 	top = r[0].Score
-	out := map[int]float64{}
+	out := make([]float64, len(s))
 	for _, h := range r {
 		out[h.I] = h.Score / top
 	}
@@ -579,12 +587,12 @@ func (ix *Index) Search(phrases []string) []Hit {
 			}
 		}
 	}
-	for i := range out {
-		if p := ix.G.Files[i].Path; strings.Contains("/"+p, "/migrations/") || strings.HasPrefix(p, "lang/") {
+	for i, v := range out {
+		if p := ix.G.Files[i].Path; v > 0 && (strings.HasPrefix(p, "migrations/") || strings.Contains(p, "/migrations/") || strings.HasPrefix(p, "lang/")) {
 			out[i] *= .4
 		}
 	}
-	r = ranked(out)
+	r = best(out)
 	for i := range r {
 		r[i].Why = why[r[i].I]
 	}
@@ -594,19 +602,18 @@ func (ix *Index) Search(phrases []string) []Hit {
 // side matches folders with code that shows, measures or keeps alive other code.
 var side = regexp.MustCompile(`(?i)(?:^|/)(?:_?examples?|samples?|demos?|bench(?:marks?)?|fixtures?|testdata|compat|legacy|deprecated|third[_-]party)/|\.d\.ts$`)
 
-// inName is the share of the search words that the file name or its folder
-// holds. A common beginning counts: depend stands for dependencies.
-func inName(p string, q []string) float64 {
-	have := text.Split(baseName(p) + " " + path.Base(path.Dir(p)))
-	n := 0.
+// inPath is the share of the search words that the file name or its folder holds.
+// A common beginning counts: depend stands for dependencies.
+func (f *weights) inPath(q []string) float64 {
+	n := 0
 	for _, w := range q {
-		if slices.ContainsFunc(have, func(h string) bool {
+		if slices.ContainsFunc(f.path, func(h string) bool {
 			return h == w || len(h) > 2 && len(w) > 2 && (strings.HasPrefix(h, w) || strings.HasPrefix(w, h))
 		}) {
 			n++
 		}
 	}
-	return n / float64(len(q))
+	return float64(n) / float64(len(q))
 }
 
 // Lookup finds an indexed file by its path or by a unique ending of it. Models copy

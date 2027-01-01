@@ -74,7 +74,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		return text.Mask(ix.Root) + " holds no file in a language that is searched here. Use grep." + ix.gapNote(true)
 	}
 	hits := ix.Search(keywords)
-	docs := ranked(ix.docs.score(q))
+	docs := best(ix.docs.score(q))
 	if len(hits) == 0 && len(docs) == 0 {
 		return "Nothing found for these keywords. Try synonyms in the language of the code, or use grep." + ix.gapNote(true)
 	}
