@@ -412,7 +412,8 @@ func Braces(s string) []string {
 
 // valueEnd finds the last line of a value that starts on line a: val sizes = listOf(
 func valueEnd(lines []string, a int, ind string) int {
-	if l := strings.TrimRight(lines[a-1], " \t"); deeper(lines, a, ind) || l != "" && strings.IndexByte("([{", l[len(l)-1]) >= 0 {
+	l := strings.TrimRight(lines[a-1], " \t")
+	if deeper(lines, a, ind) || l != "" && strings.IndexByte("([{", l[len(l)-1]) >= 0 || a < len(lines) && strings.HasPrefix(lines[a], ind+"{") {
 		return blockEnd(lines, a, ind)
 	}
 	return a

@@ -72,8 +72,7 @@ func near(re *regexp.Regexp, s string, reach int, keys ...string) [][]int {
 func onLines(re *regexp.Regexp, s string, limit int, filter func(line, next string) bool) [][]int {
 	var out [][]int
 	done := 0 // end of the last match
-	for at := 0; at < len(s) && len(out) < limit; {
-		to := lineEnd(s, at)
+	for at, to := 0, lineEnd(s, 0); at < len(s) && len(out) < limit; {
 		to2 := to
 		if to < len(s) {
 			to2 = lineEnd(s, to+1)
@@ -89,7 +88,7 @@ func onLines(re *regexp.Regexp, s string, limit int, filter func(line, next stri
 				out = append(out, m)
 			}
 		}
-		at = to + 1
+		at, to = to+1, to2
 	}
 	return out
 }
