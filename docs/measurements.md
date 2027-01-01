@@ -112,4 +112,5 @@ Memory: about 65 MB for a project with 650 code files, 370 MB for the WordPress 
 | Bonus for a name that holds several of the search words | Better on questions recorded from a model, worse on real tasks: fewer of the right lines were quoted |
 | Quoting a place where a function is used | Never improved the lines found, so the space goes to more functions |
 | Merging neighbouring small functions in a quote | No clear effect |
+| Shorter quotes of documents that explain the code | 12 questions about a private project: with 1,600 instead of 2,200 tokens the quoted text named or held 79% of the expected files instead of 96% |
 | Files that change together, removed from the ranking | No clear effect in either direction, so they stay |

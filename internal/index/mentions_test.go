@@ -122,7 +122,9 @@ func TestLongSection(t *testing.T) {
 		fmt.Fprintf(&doc, "| mail%d | on some day after something else happened |\n", i)
 	}
 	r.write("docs/mails.md", doc.String()+"\n## Other\n\nNothing.\n")
-	wants(t, find(t, ix, "basket reminder mails"), "| reminder for an open basket | after three days |", "== docs/mails.md 1-")
+	wants(t, find(t, ix, "basket reminder mails"), "doc: docs/mails.md  Types 98-101", "\n99 | reminder for an open basket | after three days |\n")
+	r.write("docs/mails.md", doc.String()+"\n## Other\n\nSee app/Models/User.php, resources/js/Lib/copy.ts and resources/js/Lib/limits.ts.\n")
+	wants(t, find(t, ix, "basket reminder mails"), "| reminder for an open basket | after three days |", "== docs/mails.md 1-3\n", "other sections: ")
 }
 
 func TestFold(t *testing.T) {

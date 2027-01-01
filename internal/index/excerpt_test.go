@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	x "repokin/internal/extract"
 	"repokin/internal/text"
 )
 
@@ -82,7 +83,7 @@ func TestExcerptsSkipPrivateKeys(t *testing.T) {
 func TestLongFiles(t *testing.T) {
 	r, ix := shop(t)
 	var doc, code strings.Builder
-	doc.WriteString("# Invoices\n\nWhat an invoice is.\n")
+	doc.WriteString("# Invoices\n\nWhat an invoice is. See app/InvoiceJob.php, app/Models/Order.php and routes/web.php.\n")
 	for i := range 12 {
 		fmt.Fprintf(&doc, "\n## Part %d\n\n", i)
 		for range 25 {
@@ -126,7 +127,7 @@ func TestSections(t *testing.T) {
 		{"## A\n## B\nx", "1-1 2-3"},
 	} {
 		var got []string
-		for _, s := range sections(strings.Split(c.in, "\n")) {
+		for _, s := range sections(x.Parse("a.md", c.in), strings.Split(c.in, "\n")) {
 			got = append(got, fmt.Sprintf("%d-%d", s.from, s.to))
 		}
 		if strings.Join(got, " ") != c.want {

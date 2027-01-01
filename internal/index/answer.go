@@ -3,7 +3,6 @@ package index
 import (
 	"fmt"
 	"path"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -84,23 +83,9 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	total := budget(tokens, FindBudget) - text.Tokens(footCode) - text.Tokens(gap) - 40
 	p := &page{left: min(total, listBudget)}
 	total -= p.left
-	n := 0
-	var bestDoc *x.File
-	for _, d := range ix.preferLinked(docs, hits) {
-		f := ix.docFiles[d.I]
-		if n == 2 || d.Score < .6 {
-			break
-		}
-		if common.MatchString(f.Path) || !strings.Contains(f.Path, "/") && ix.share(d.I, q) < rootShare {
-			continue
-		}
-		p.line("doc: " + f.Path + note(f.Role, 60))
-		if n++; n == 1 {
-			bestDoc = f
-		}
-	}
+	bestDoc := ix.documents(p, docs, hits, q)
 	var tests, rest []string
-	var list []Hit
+	var list, weak []Hit
 	key := map[int][]string{} // the matching symbols of the best files
 	asked := map[string]bool{}
 	for _, w := range strings.Fields(strings.Join(keywords, " ")) {
@@ -118,15 +103,23 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		}
 		if len(list) >= 6 && h.Score < .25 || len(list) >= 20 {
 			if len(rest) < 20 && !strings.Contains(f.Path, "migrations/") {
+				if len(rest) < 8 {
+					weak = append(weak, h)
+				}
 				rest = append(rest, f.Path)
 			}
 			continue
 		}
 		list = append(list, h)
 	}
-	t := ix.look(list, q, asked)
+	t := ix.look(list, weak, q, asked)
+	for k, h := range weak {
+		if l := t.files[h.I].parts; len(l) > 0 {
+			rest[k] += ":" + l[0].at
+		}
+	}
 	for _, h := range list[:min(6, len(list))] {
-		for _, r := range t.files[h.I].listed() {
+		for _, r := range t.files[h.I].listed(0) {
 			if len(text.Split(r.name)) >= 2 {
 				key[h.I] = append(key[h.I], r.name)
 			}
@@ -135,13 +128,13 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	for main, h := range list {
 		f := ix.G.Files[h.I]
 		s := f.Path
-		if l := labels(t.files[h.I].listed()); l != "" {
+		if l := labels(t.files[h.I].listed(main)); l != "" {
 			s += "  " + l
 		}
 		if main < 10 {
 			s += ix.calls(h.I, list, key)
 		}
-		if main < 8 {
+		if main < 8 && matches(f.Role, q) > 0 {
 			s += note(f.Role, 90)
 		}
 		if h.Why != "" {
@@ -155,7 +148,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		rest = rest[:len(rest)/2]
 	}
 	if len(tests) > 0 {
-		p.line("tests: " + strings.Join(tests, ", "))
+		p.line("tests: " + fold(tests))
 	}
 	if p.left += total; total > 0 {
 		rank := map[string]int{}
@@ -240,14 +233,6 @@ func fold(paths []string) string {
 	return strings.Join(keys, " ")
 }
 
-// common matches the documents in the root that say little about the code, or
-// that the agent has read already. ARCHITECTURE.md and WEBHOOKS.md are not among them.
-var common = regexp.MustCompile(`(?i)^(?:readme|agents?|claude|gemini|changelog|changes|history|news|releases?(?:[_-]notes)?|licen[sc]e|notice|authors|contributors|maintainers|contributing|code[_-]of[_-]conduct|security|support)(?:[._-][a-z]{2}(?:[_-][a-z]{2,4})?)?\.mdx?$`) // also README.zh-CN.md
-
-// rootShare is the part of the question that a document in the root must hold. A
-// guide there is often the only document, and would be quoted for every question.
-const rootShare = .5
-
 // share says how much of the question a document holds, weighted by how rare the
 // words are in the code.
 func (ix *Index) share(doc int, q []string) float64 {
@@ -261,8 +246,8 @@ func (ix *Index) share(doc int, q []string) float64 {
 	return has / all
 }
 
-// preferLinked moves documents up that name the best code files, since several
-// documents often share the words of a topic.
+// preferLinked moves documents up that name the best code files or lie next to
+// them, since several documents often share the words of a topic.
 func (ix *Index) preferLinked(docs, hits []Hit) []Hit {
 	docs = append([]Hit(nil), docs[:min(8, len(docs))]...)
 	hits = hits[:min(8, len(hits))]
@@ -278,6 +263,10 @@ func (ix *Index) preferLinked(docs, hits []Hit) []Hit {
 			}
 		}
 		docs[k].Score += .6 * float64(n) / float64(max(1, len(hits)))
+		dir := path.Dir(ix.docFiles[d.I].Path) + "/"
+		if slices.ContainsFunc(hits[:min(3, len(hits))], func(h Hit) bool { return strings.HasPrefix(ix.G.Files[h.I].Path, dir) }) {
+			docs[k].Score += .4
+		}
 	}
 	sort.SliceStable(docs, func(i, j int) bool { return docs[i].Score > docs[j].Score })
 	return docs

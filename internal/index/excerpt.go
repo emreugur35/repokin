@@ -31,7 +31,9 @@ const (
 func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, t *topic, shown map[int][]part, listed bool) bool {
 	any := false
 	if doc != nil {
-		if lines := ix.source(doc.Path); lines != nil {
+		if lines := ix.source(doc.Path); lines != nil && !ix.explains(doc) {
+			any = ix.passage(p, doc, lines, t.words)
+		} else if lines != nil {
 			whole := wholeTokens
 			if listed {
 				whole = shortTokens
@@ -173,7 +175,7 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string, whole 
 	if text.Tokens(strings.Join(lines, "\n"))+2*len(lines) <= whole {
 		return p.excerpt(f, "", lines, 1, len(lines), whole+200) > 0
 	}
-	all := sections(lines)
+	all := sections(f, lines)
 	ix.rate(all, lines, q)
 	size := func(s part, limit int) int {
 		return min(limit, text.Tokens(strings.Join(lines[s.from-1:s.to], "\n"))+2*(s.to-s.from)+20)
@@ -201,7 +203,8 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string, whole 
 		case k == 0:
 			any = p.excerpt(f, "", lines, s.from, s.to, openTokens) > 0
 		case show[k] && size(s, 1<<20) > docTokens:
-			at, name := ix.start(lines, s, q), s.name
+			at, _, _ := ix.window(lines, s, q, len(lines), docTokens)
+			name := s.name
 			if at > s.from {
 				name += inPart(s.from, s.to)
 			}
@@ -216,37 +219,6 @@ func (ix *Index) document(p *page, f *x.File, lines []string, q []string, whole 
 		p.line("other sections: " + strings.Join(rest, "; "))
 	}
 	return any
-}
-
-// start returns the line of a long section from which docTokens cover the search
-// words best. A long table is of no use when it is cut before the row in question.
-func (ix *Index) start(lines []string, s part, q []string) int {
-	want := map[string]float64{}
-	for _, w := range q {
-		want[w] = ix.docs.idf(w)
-	}
-	best, at := 0., s.from
-	for a := s.from; a <= s.to; a++ {
-		v, left := 0., docTokens
-		seen := map[string]bool{}
-		for i := a; i <= s.to; i++ {
-			if left -= text.Tokens(lines[i-1]) + 2; left < 0 {
-				break
-			}
-			text.EachWord(lines[i-1], func(w string) {
-				if x, ok := want[w]; ok {
-					if v += .1 * x; !seen[w] {
-						seen[w] = true
-						v += x
-					}
-				}
-			})
-		}
-		if v > best*1.001 {
-			best, at = v, a
-		}
-	}
-	return at
 }
 
 func overlaps(shown []part, r part) bool {
@@ -335,9 +307,8 @@ func maskFor(lang string, lines []string, i int) string {
 }
 
 // sections splits a document at its headings. There is always at least one.
-func sections(lines []string) []part {
+func sections(f *x.File, lines []string) []part {
 	var out []part
-	fence := false
 	start, name := 0, ""
 	add := func(end int) {
 		for start < end && strings.TrimSpace(lines[start]) == "" {
@@ -350,18 +321,16 @@ func sections(lines []string) []part {
 			out = append(out, part{from: start + 1, to: end, name: name})
 		}
 	}
-	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "```") {
-			fence = !fence
-		}
-		if fence || !strings.HasPrefix(l, "#") {
-			continue
+	for _, h := range f.Headings {
+		i := h.Line - 1
+		if i >= len(lines) { // the file may have changed since it was indexed
+			break
 		}
 		if i > start+1 || i == 1 {
 			add(i)
 			start = i
 		}
-		name = text.Mask(strings.TrimSpace(strings.TrimLeft(l, "#")))
+		name = title(h.Text)
 	}
 	add(len(lines))
 	if len(out) == 0 {

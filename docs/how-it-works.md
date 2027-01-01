@@ -29,6 +29,7 @@ that is git itself.
 - symbols with their first and last line: functions, classes, constants, types
 - references: imports, routes, views, components, types used from the same package
 - all words, split at capitals and underscores (`orderTotal` counts as `order` and `total`)
+- headings of documents: Markdown, reStructuredText and manual pages such as `tar.1`
 - lists of string values and whole numbers, because both often exist in two places without any import
 
 Patterns keep repokin a single static program that starts in a fraction of a second for more than 20
@@ -63,17 +64,21 @@ and can send them as keywords.
 
 ## 5. Answer
 
+- **Documents** that fit, up to three, each with the lines of its best sections, because a change of an
+  option often has to be made there too. Changelogs, licenses and the like are left out.
 - **Files with line ranges**, best first. A range is a function, a small class, the best stretches of a
   function longer than 60 lines, or a group of matching lines outside of functions, such as the fields
   of a long class. A function that the question names exactly comes first in its file. Files with a weak
   match follow in one folded line, so that they can be found but cost little.
 - **Every line** with an exact option or constant, when few files hold it. For a number only the lines
   close to the topic.
-- **Quoted text** of the best parts with line numbers, masked for secrets. The parts of all listed files
-  compete for a fixed space, so there are many short quotes and not a few long ones. They are printed file
-  by file. The document about the topic comes first when there is one. A Markdown file in the root counts too when it holds at least half of
-  the question, except README, AGENTS, CLAUDE, CHANGELOG and the like. Below a quoted function, one
-  line names the constants and helpers of the same file that it uses.
+- **Quoted text** of the best parts with line numbers, masked for secrets. The best document comes first.
+  How much of it depends on its kind: one that names three or more code files of the project explains the
+  code, and is quoted in full or with its opening and its best sections. Any other is a manual for users:
+  one passage of up to 24 lines when it holds half of the question, otherwise nothing. The parts of all
+  listed files compete for a fixed space, so there are many short quotes and not a few long ones. They are
+  printed file by file. Below a quoted function, one line names the constants and helpers of the same file
+  that it uses.
 
 `parts.go` rates the ranges with BM25, like the files. Three things differ. A word is rare when few
 blocks of 20 lines in the listed files hold it, because a word that names the topic is everywhere in

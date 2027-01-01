@@ -135,7 +135,7 @@ func FuzzParse(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.go", "a.py", "a.java", "a.kt", "a.scala", "a.cs", "a.cc", "a.rs", "a.rb", "a.swift", "a.dart", "a.ex", "a.lua", "a.sh", "a.proto", "a.graphql", "a.scss", "views/a.html", "a.vue"} {
+		for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.rst", "a.1", "a.go", "a.py", "a.java", "a.kt", "a.scala", "a.cs", "a.cc", "a.rs", "a.rb", "a.swift", "a.dart", "a.ex", "a.lua", "a.sh", "a.proto", "a.graphql", "a.scss", "views/a.html", "a.vue"} {
 			t0 := time.Now()
 			got := parse(p, s)
 			if d := time.Since(t0); d > 2*time.Second && !raceOn {

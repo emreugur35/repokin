@@ -50,7 +50,7 @@ func shop(t *testing.T) (repo, *Index) {
 	r.write("resources/js/Pages/Orders/Show.tsx", "import { FREE_ORDER_LIMIT } from '@/Lib/limits';\nexport default function Show() {\n  fetch(`/orders/${1}`);\n  return FREE_ORDER_LIMIT;\n}\n")
 	r.write("resources/js/Lib/limits.ts", "export const FREE_ORDER_LIMIT = 5;\n")
 	r.write("tests/Feature/OrderTest.php", "<?php\nnamespace Tests\\Feature;\nclass OrderTest\n{\n    public function test_show()\n    {\n        $this->get('/orders/1');\n    }\n}\n")
-	r.write("docs/orders.md", "# Orders\n\npassword: supersecret99\n")
+	r.write("docs/orders.md", "# Orders\n\nThe total of an order.\npassword: supersecret99\n")
 	r.write(".gitignore", "ignored/\n")
 	r.write("ignored/OrderDraft.php", "<?php class OrderDraft {}\n")
 	r.write(".env", "ORDER_SECRET=topsecretvalue\n")

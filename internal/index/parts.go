@@ -3,6 +3,7 @@ package index
 import (
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -75,9 +76,12 @@ func each(n int, f func(i int)) {
 }
 
 // look finds the parts of the listed files that fit the question. Parts of all
-// files are rated alike, so that they can be compared with each other.
-func (ix *Index) look(list []Hit, q []string, asked map[string]bool) *topic {
+// files are rated alike, so that they can be compared with each other. Files with
+// a weak match do not change what counts as a rare word.
+func (ix *Index) look(list, weak []Hit, q []string, asked map[string]bool) *topic {
 	t := &topic{words: q, rare: make([]float64, len(q)), files: map[int]*searched{}}
+	strong := len(list)
+	list = append(slices.Clip(list), weak...)
 	all := make([]*searched, len(list))
 	each(len(list), func(i int) {
 		f := ix.G.Files[list[i].I]
@@ -86,7 +90,9 @@ func (ix *Index) look(list []Hit, q []string, asked map[string]bool) *topic {
 	})
 	blocks, with := 0, make([]int, len(q))
 	for i, s := range all {
-		t.files[list[i].I] = s
+		if t.files[list[i].I] = s; i >= strong {
+			continue
+		}
 		blocks += len(s.lines)/block + 1
 		last := make([]int, len(q))
 		for k, l := range s.places {
@@ -234,10 +240,16 @@ func (t *topic) rate(s *searched, asked map[string]bool) {
 	sort.SliceStable(s.parts, func(a, b int) bool { return s.parts[a].v > s.parts[b].v })
 }
 
-// listed returns the best parts of a file, as many as the list names.
-func (s *searched) listed() []part {
-	n := 0
-	for n < min(listedParts, len(s.parts)) && s.parts[n].v >= s.parts[0].v*.3 {
+// listed returns the best parts of the file at place k of the list. Far down the
+// list more than the best part is not worth its space.
+func (s *searched) listed(k int) []part {
+	n, most := 0, listedParts
+	if k >= 10 {
+		most = 1
+	} else if k >= 6 {
+		most = 3
+	}
+	for n < min(most, len(s.parts)) && s.parts[n].v >= s.parts[0].v*.3 {
 		n++
 	}
 	return s.parts[:n]

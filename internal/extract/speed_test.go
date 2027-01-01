@@ -22,7 +22,7 @@ func TestLargeBrokenFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			src := strings.Repeat(unit, size/len(unit))
-			for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.go", "a.py", "a.java", "a.kt", "a.scala", "a.cs", "a.cc", "a.rs", "a.rb", "a.swift", "a.dart", "a.ex", "a.lua", "a.sh", "a.proto", "a.graphql", "a.scss", "views/a.html", "a.vue"} {
+			for _, p := range []string{"routes/a.php", "a.tsx", "a.blade.php", "a.md", "a.rst", "a.1", "a.go", "a.py", "a.java", "a.kt", "a.scala", "a.cs", "a.cc", "a.rs", "a.rb", "a.swift", "a.dart", "a.ex", "a.lua", "a.sh", "a.proto", "a.graphql", "a.scss", "views/a.html", "a.vue"} {
 				if strings.HasSuffix(p, ".php") {
 					src = "<?php\n" + src
 				}

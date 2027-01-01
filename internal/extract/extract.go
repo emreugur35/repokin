@@ -88,7 +88,7 @@ type File struct {
 
 var langs = map[string]string{
 	".php": "php", ".ts": "js", ".tsx": "js", ".js": "js", ".jsx": "js", ".mjs": "js", ".cjs": "js", ".mts": "js", ".cts": "js", ".vue": "js", ".svelte": "js", ".astro": "js",
-	".md": "doc", ".mdx": "doc", ".css": "css", ".scss": "css", ".sass": "css", ".less": "css",
+	".md": "doc", ".mdx": "doc", ".rst": "doc", ".css": "css", ".scss": "css", ".sass": "css", ".less": "css",
 	".go": "go", ".py": "py", ".pyi": "py", ".java": "java", ".groovy": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".cs": "csharp",
 	".rs": "rust", ".rb": "ruby", ".rake": "ruby", ".swift": "swift", ".dart": "dart", ".ex": "elixir", ".exs": "elixir", ".lua": "lua",
 	".c": "c", ".h": "c", ".cc": "c", ".cpp": "c", ".cxx": "c", ".hpp": "c", ".hh": "c", ".hxx": "c", ".m": "c", ".mm": "c",
@@ -101,7 +101,11 @@ func Lang(p string) string {
 	if strings.HasSuffix(p, ".blade.php") {
 		return "blade"
 	}
-	return langs[strings.ToLower(path.Ext(p))]
+	ext := strings.ToLower(path.Ext(p))
+	if len(ext) == 2 && ext[1] >= '1' && ext[1] <= '8' && strings.Count(path.Base(p), ".") == 1 {
+		return "doc" // a manual page such as tar.1, but not app.log.1
+	}
+	return langs[ext]
 }
 
 // IsTest reports whether a path is a test by the usual naming conventions.
@@ -285,19 +289,30 @@ var mdHead = regexp.MustCompile(`^(#{1,4})\s+(.+)$`)
 
 func parseDoc(f *File, src string) {
 	fence := false
-	for i, l := range strings.Split(src, "\n") {
-		if t := strings.TrimSpace(l); strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fence = !fence
+	lines := strings.Split(src, "\n")
+	ext := strings.ToLower(path.Ext(f.Path))
+	for i, l := range lines {
+		h, top := "", false
+		switch ext {
+		case ".md", ".mdx":
+			if t := strings.TrimSpace(l); strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+				fence = !fence
+			}
+			if fence || !strings.HasPrefix(l, "#") {
+				continue // a "#" in a code block is a comment
+			}
+			if m := mdHead.FindStringSubmatch(l); m != nil {
+				h, top = strings.Trim(strings.TrimSpace(m[2]), "#` "), len(m[1]) == 1
+			}
+		case ".rst":
+			h, top = underlined(lines, i), true
+		default:
+			h = manual(lines, i)
 		}
-		if fence || !strings.HasPrefix(l, "#") {
-			continue // a "#" in a code block is a comment
-		}
-		m := mdHead.FindStringSubmatch(l)
-		if m == nil || len(f.Headings) == 400 {
+		if h == "" || len(f.Headings) == 400 {
 			continue
 		}
-		h := strings.Trim(strings.TrimSpace(m[2]), "#` ")
-		if f.Role == "" && len(m[1]) == 1 {
+		if f.Role == "" && top {
 			f.Role = h
 		}
 		f.Headings = append(f.Headings, Heading{i + 1, h})
@@ -338,6 +353,34 @@ func mdPaths(s string, do func(string)) {
 			do(s[from:i])
 		}
 	}
+}
+
+// underlined returns the heading on a line that has a row of === or --- below it.
+func underlined(lines []string, i int) string {
+	t := strings.TrimSpace(lines[i])
+	if t == "" || i+1 == len(lines) || strings.Trim(t, "=-~^\"'*+#`:. ") == "" {
+		return ""
+	}
+	if u := strings.TrimSpace(lines[i+1]); len(u) >= 3 && len(u) >= len([]rune(t)) && strings.Trim(u, u[:1]) == "" && strings.Contains("=-~^\"'*+#", u[:1]) {
+		return t
+	}
+	return ""
+}
+
+var roff = strings.NewReplacer(`\-`, "-", `\fB`, "", `\fI`, "", `\fR`, "", `\fP`, "", `"`, "")
+
+// manual returns the section or the option that starts on a line of a manual page.
+func manual(lines []string, i int) string {
+	l := lines[i]
+	if len(l) < 3 || l[0] != '.' || !strings.Contains(".SH .SS .TP .It ", l[:3]+" ") {
+		return ""
+	}
+	if l = l[3:]; l == "" && i+1 < len(lines) { // .TP has the option on its next line, as in .B --size
+		if l = lines[i+1]; strings.HasPrefix(l, ".") {
+			_, l, _ = strings.Cut(l, " ")
+		}
+	}
+	return strings.TrimSpace(roff.Replace(l))
 }
 
 // Braces turns "a/{b,c}.php" into "a/b.php" and "a/c.php".
