@@ -12,6 +12,7 @@ type style struct {
 	raw    bool   // ` holds a string over several lines
 	asIs   byte   // stands before a string without escapes: r in Rust, R in C++, @ in C#
 	here   bool   // <<~SQL holds a string on the next lines
+	long   bool   // a string goes on over line breaks
 }
 
 // asIsEnd returns the end of a string such as r#"…"#, R"(…)" or @"…" that opens
@@ -29,6 +30,8 @@ func asIsEnd(src string, i int, mark byte) int {
 	}
 	end := `"` + src[k:i]
 	switch mark {
+	case '#': // Swift: #"a "b" c"#
+		end = `"#`
 	case '@':
 		for j := i + 1; j < len(src); j++ {
 			if src[j] != '"' {
@@ -84,14 +87,14 @@ var styles = map[string]style{
 	"java":    {line: cLike.line, block: cLike.block, quotes: `"`, triple: `"`, char: true},
 	"kotlin":  {line: cLike.line, block: cLike.block, quotes: `"`, triple: `"`, char: true},
 	"scala":   {line: cLike.line, block: cLike.block, quotes: `"`, triple: `"`, char: true},
-	"swift":   {line: cLike.line, block: cLike.block, quotes: `"`, triple: `"`},
+	"swift":   {line: cLike.line, block: cLike.block, quotes: `"`, triple: `"`, asIs: '#'},
 	"csharp":  {line: cLike.line, block: cLike.block, quotes: `"`, triple: `"`, char: true, asIs: '@'},
-	"rust":    {line: cLike.line, block: cLike.block, quotes: `"`, char: true, asIs: 'r'},
+	"rust":    {line: cLike.line, block: cLike.block, quotes: `"`, char: true, asIs: 'r', long: true},
 	"c":       {line: cLike.line, block: cLike.block, quotes: `"`, char: true, asIs: 'R'},
 	"dart":    {line: cLike.line, block: cLike.block, quotes: `"'`, triple: `"'`},
 	"ruby":    {line: hashLike.line, block: [][2]string{{"\n=begin", "\n=end"}}, quotes: `"'`, here: true},
 	"elixir":  {line: hashLike.line, quotes: `"`, triple: `"`},
-	"shell":   hashLike,
+	"shell":   {line: hashLike.line, quotes: `"'`, here: true},
 	"lua":     {line: []string{"--"}, block: [][2]string{{"--[[", "]]"}}, quotes: `"'`},
 	"proto":   cLike,
 	"graphql": {line: hashLike.line, quotes: `"`, triple: `"`},
@@ -214,6 +217,19 @@ next:
 				j++
 			}
 			j++
+		}
+		if k := j; st.long && j < n && src[j] == '\n' && failed <= 4*n {
+			for k < n && src[k] != ch {
+				if src[k] == '\\' {
+					k++
+				}
+				k++
+			}
+			if k < n {
+				j = k
+			} else {
+				failed += n - j
+			}
 		}
 		wipe(b, i+1, j)
 		i = min(j+1, n)

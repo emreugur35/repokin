@@ -19,6 +19,7 @@ func TestLargeBrokenFiles(t *testing.T) {
 		"alias lists": "alias A.{\n", "branches": "#if\n#el\n{\n", "nested branches": "#if A\n#else\nif (x) {\n", "macros": "class A_B C ", "tuples": "public (a, b) ", "methods": "  a(\n", "rescues": "def a\nrescue\n", "module names": "__MODULE__\n",
 		"namespaces": "namespace a {\n", "open values": "let a=(\n", "open fields": "a.b=<T,\n", "chains": "a.b = ", "heredoc heads": "a <<A\n", "ruby constants": "  A = [\n", "conflicts": "\n<<<<<<< a\n=======\n>>>>>>> b\n", "broken declarations": "func a(\n",
 		"long macros": "#define a(x) \\\n", "operators": "a operator==(\n", "constructors": "class A {\n  A(int a) : a(\n", "class templates": "template <class T> class A {\n", "annotated": "@a class A\n", "values": "static final A a = (\n",
+		"escaped quotes": "\\\"\n", "getters": "  var a: A\n  get(\n", "ends of attributes": "func a\n)]\n", "shell functions": "a() {\n", "assigned functions": "a = function(\n", "constant tables": "const A: a = [\n", "initializers": "init(a\n  :\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

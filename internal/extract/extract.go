@@ -441,6 +441,10 @@ func blockEnd(lines []string, a int, ind string) int {
 					last = i + 1
 					continue
 				}
+				if i+1 < len(lines) && strings.HasPrefix(strings.TrimLeft(lines[i+1], " \t?"), ".") && deeper(lines, i+1, ind) {
+					last = i + 1
+					continue // }\n    .map { }
+				}
 				return i + 1
 			}
 			if t == "private" || t == "protected" || t == "public" {

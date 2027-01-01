@@ -3,6 +3,7 @@ package extract
 import (
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -10,9 +11,9 @@ import (
 // Languages that share one extractor. A definition is a keyword and a name; the
 // languages in methods also define functions without a keyword.
 var (
-	keywordName = regexp.MustCompile(`^[ \t]*(?:class\s+|struct\s+)?(?:\[\[[^\]\n]*\]\]\s*)?(?:(?:<(?:->|[^>\n])*>|<(?:[^<>\n]|<[^<>\n]*>)*>)\s*)?(?:[\w.]+(?:<[^\n(]*>\??|\?)\.)?((?:self\.)?[A-Za-z_][\w.:]*[?!]?)`)
+	keywordName = regexp.MustCompile(`^[ \t]*(?:class\s+|struct\s+)?(?:\[\[[^\]\n]*\]\]\s*)?(?:(?:<(?:->|[^>\n])*>|<(?:[^<>\n]|<[^<>\n]*>)*>)\s*)?(?:[\w.]+(?:<[^\n(]*>\??|\?)\.)?((?:self\.)?[A-Za-z_$][\w.:$]*[?!]?|` + "`[^`\n]+`)")
 	operator    = regexp.MustCompile(`^[ \t]+(?:self\.)?(\[\]=?|[+\-*/%<>=!~^&|]+@?)`) // def <=>(other)
-	methodSym   = regexp.MustCompile(`^([ \t]*)(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:extern[ \t]+"[ \t]*"[ \t]+)?(?:(?:[\w.:<>\[\],?&*~@]|<\([^()\n]*\))+[ \t*&]+)*?((?:[\w.:]+(?:<[^()\n]*>)?(?:::|\.))?(?:operator[ \t]*(?:\(\)|[^\s\w()]{1,3})|[~A-Za-z_][\w:~]*))[ \t]*(?:<[^>\n]*>|<(?:[^<>(\n]|<[^<>(\n]*>)*>|\n[ \t]*)?\(`)
+	methodSym   = regexp.MustCompile(`^([ \t]*)(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:extern[ \t]+"[ \t]*"[ \t]+)?(?:(?:[\w.:<>\[\],?&*~@$]|<\([^()\n]*\))+[ \t*&]+)*?((?:[\w.:$]+(?:<[^()\n]*>)?(?:::|\.))?(?:operator[ \t]*(?:\(\)|[^\s\w()]{1,3})|[~A-Za-z_$][\w:~$]*))[ \t]*(?:<[^>\n]*>|<(?:[^<>(\n]|<[^<>(\n]*>)*>|\n[ \t]*)?\(`)
 	constSym    = regexp.MustCompile(`^[ \t]*(?:#[ \t]*define[ \t]+|(?:[\w<>\[\].]+[ \t]+)*?)([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b[ \t]*(?:[:=]|(?m:$)|[ \t]["\d(])`)
 	rubyConst   = regexp.MustCompile(`^[ \t]*([A-Z]\w*)[ \t]*(?:\|\|)?=(?:[^=~>]|$)`)
 	typedefSym  = regexp.MustCompile(`(?m)^[ \t]*typedef[ \t]+(?:struct|union|enum)[ \t]*(?:\w+[ \t]*)?(?:\n[ \t]*)?\{`)
@@ -46,14 +47,37 @@ var (
 	behind     = regexp.MustCompile(`^(?:\s*\((?:[^()\n]|\([^()\n]*\))*\))?\s*([A-Za-z_]\w*)\s*(?:final\s*)?(?::[^;{()]*)?\{`)
 	gtest      = regexp.MustCompile(`^\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)`)
 	tuple      = regexp.MustCompile(`^\s*\([^()\n]*\)\??\s+(\w+)\s*(?:<[^>\n]*>)?\(`)
-	ktValue    = regexp.MustCompile(`(?m)^(?:(?:public|internal|private|const|lateinit)\s+)*(?:val|var)\s+(?:<[^>\n]*>\s*)?(?:\w+\.)?(\w+)`)
 )
+
+// own holds what the other patterns miss in one language. The first group names a constant or a type, the
+// others a function or a computed property, which counts only when it has more than one line.
+var own = map[string]struct {
+	keys []string                     // one of them stands on the line
+	test func(line, next string) bool // sorts out most of the lines, because the pattern is slow
+	re   *regexp.Regexp
+}{
+	"kotlin": {[]string{"val ", "var "}, func(l, next string) bool {
+		return l[0] > ' ' || strings.HasPrefix(strings.TrimLeft(next, " \t"), "get(")
+	}, regexp.MustCompile(`^(?:(?:public|internal|private|const|lateinit|actual|expect)\s+)*(?:val|var)\s+(?:<[^>\n]*>\s*)?(?:[\w.]+(?:<[^>\n]*>)?\??\.)?(\w+)|^[ \t]+(?:\w+[ \t]+)*(?:val|var)[ \t]+(?:[^\n:=]*\.)?(\w+)[^=\n]*\n[ \t]*get\(`)},
+	"dart": {[]string{"get ", "operator", "const ", "final ", "typedef "}, func(l, _ string) bool {
+		return l[0] > ' ' || !strings.HasSuffix(l, ";") && (strings.Contains(l, "get ") || strings.Contains(l, "operator"))
+	}, regexp.MustCompile(`^(?:late[ \t]+)?(?:const|final|typedef)[ \t]+(?:[^\n=;(]*[ \t])?([\w$]+)[ \t]*(?:<[^=\n]*>)?[ \t]*=|^[ \t]*(?:[^\n=(]*[ \t])?(?:get[ \t]+([\w$]+)|operator[ \t]*([^\w\s(]+)[ \t]*\()`)},
+	"swift": {[]string{"var ", "init", "subscript"}, func(l, _ string) bool {
+		return strings.HasSuffix(strings.TrimRight(l, " \t\r"), "{") || strings.Contains(l, "init") && !strings.Contains(l, ".init")
+	}, regexp.MustCompile(`^()[ \t]*(?:@?\w+(?:\([^)\n]*\))?[ \t]+)*(?:var[ \t]+(\w+)[ \t]*:[^=\n{]*\{|(init|subscript)[?!]?(?:<[^(\n]*>)?\()`)},
+	"rust": {[]string{"const ", "static "}, func(l, _ string) bool {
+		l = strings.TrimLeft(l, " \t")
+		return strings.HasPrefix(l, "const ") || strings.HasPrefix(l, "static ") || strings.HasPrefix(l, "pub")
+	}, regexp.MustCompile(`^[ \t]*(?:pub(?:\([^)\n]*\))?[ \t]+)?(?:const|static)[ \t]+(?:mut[ \t]+)?([A-Z]\w*)[ \t]*:`)},
+	"lua": {[]string{"= function", "=function"}, func(_, _ string) bool { return true },
+		regexp.MustCompile(`^()[ \t]*(?:local[ \t]+)?([\w.:]+)[ \t]*=[ \t]*function\b`)},
+}
 
 // Words that may stand before the keyword of a definition, the keywords, and
 // words in front of a bracket that do not name a function.
 var (
-	modifiers = wordSet("export|public|private|protected|internal|static|async|abstract|final|sealed|open|override|virtual|inline|suspend|operator|infix|tailrec|external|pub|unsafe|const|extern|partial|data|value|case|implicit|lazy|inner|annotation|readonly|ref|file|indirect|mutating|nonisolated|convenience|required|fileprivate|local|default|typedef|fun|class|template")
-	keywords  = wordSet("func|function|def|defp|defmacro|defmodule|defprotocol|class|struct|interface|enum|trait|impl|fn|fun|type|typealias|module|mod|object|protocol|extension|record|mixin|actor|namespace|union|message|service|rpc|input|init")
+	modifiers = wordSet("export|public|private|protected|internal|static|async|abstract|final|sealed|open|override|virtual|inline|suspend|operator|infix|tailrec|external|pub|unsafe|const|extern|partial|data|value|case|implicit|lazy|inner|annotation|actual|expect|package|consuming|prefix|postfix|readonly|ref|file|indirect|mutating|nonisolated|convenience|required|fileprivate|local|default|typedef|fun|class|template")
+	keywords  = wordSet("func|function|def|defp|defmacro|defmacrop|defdelegate|defguard|defguardp|defimpl|macro|defmodule|defprotocol|class|struct|interface|enum|trait|impl|fn|fun|type|typealias|module|mod|object|protocol|extension|record|mixin|actor|namespace|union|message|service|rpc|input|init")
 	notFunc   = wordSet("if|for|while|switch|catch|return|new|else|do|try|throw|sizeof|typeof|defined|using|lock|foreach|synchronized|assert|await|yield|delete|case|when|with|super|this|base|in|is|as|not|and|or|decltype|alignof|static_assert|__attribute__|require|print|echo|function|Function")
 	statement = wordSet("if|for|while|switch|catch|return|function|Function|defined|sizeof|typeof|decltype|alignof|static_assert|__attribute__|__asm__|__typeof__|__declspec")
 )
@@ -106,8 +130,11 @@ func definitions(s string, words map[string]bool, limit int) []definition {
 				continue
 			}
 			var m []int
-			if s[a:b] == "def" {
+			if s[a:b] == "def" || s[a:b] == "func" {
 				m = operator.FindStringSubmatchIndex(s[b:to])
+			}
+			if m != nil && s[a:b] == "func" && strings.IndexByte("(<", (strings.TrimLeft(s[b+m[1]:to], " ") + " ")[0]) < 0 {
+				m = nil // func = 1
 			}
 			if m == nil {
 				m = keywordName.FindStringSubmatchIndex(s[b:lineEnd(s, min(len(s), next))])
@@ -142,7 +169,7 @@ func modifier(l string, i int) int {
 		}
 		return k
 	}
-	open := byte('(')
+	open, end := byte('('), ")"
 	switch {
 	case w == "extern":
 		if k := space(j); k < len(l) && l[k] == '"' {
@@ -156,11 +183,13 @@ func modifier(l string, i int) int {
 			return -1
 		}
 		j, open = j+angles(l[j:]), 0
+	case j < len(l) && l[j] == '[': // private[shop]
+		open, end = '[', "]"
 	case w != "pub" && from == i:
 		open = 0
 	}
 	if open != 0 && j < len(l) && l[j] == open {
-		k := strings.IndexByte(l[j:], ')')
+		k := strings.Index(l[j:], end)
 		if k < 0 {
 			return -1
 		}
@@ -282,14 +311,14 @@ func parseOther(f *File, src string) {
 				}
 				args = args || depth == 0
 			case ':':
-				fields = fields || args && depth == 0 && f.Lang == "c"
+				fields = fields || args && depth == 0 && (f.Lang == "c" || f.Lang == "dart")
 			case ';':
 				if depth <= 0 {
-					return ix.at(i), false
+					return ix.at(i), fields && f.Lang == "dart" && ix.at(i) > line // Shop(this.a)\n : b = 1;
 				}
 			case '=':
-				if depth <= 0 && (f.Lang == "kotlin" || f.Lang == "scala" || f.Lang == "dart" || f.Lang == "csharp") { // fun f() = expression
-					return blockEnd(lines, line, ind), true
+				if depth <= 0 && (f.Lang == "kotlin" || f.Lang == "scala" || f.Lang == "csharp" || f.Lang == "dart" && strings.HasPrefix(bare[i:], "=>")) { // fun f() = expression
+					return blockEnd(lines, ix.at(i), ind), true
 				} else if f.Lang == "c" && args && depth <= 0 && strings.HasPrefix(bare[i-1:], " = ") {
 					return line, false // Shop(Shop&) = delete
 				}
@@ -303,7 +332,12 @@ func parseOther(f *File, src string) {
 				}
 			case '\n':
 				if depth <= 0 && (f.Lang == "kotlin" || f.Lang == "swift" || f.Lang == "scala" || f.Lang == "graphql") && !opens(bare, i) {
-					return ix.at(i), false
+					switch p := before(bare, i); {
+					case bare[p] == ':' && f.Lang == "scala": // object Shop:
+						return blockEnd(lines, ix.at(i), ind), true
+					case bare[p] != ':' && bare[p] != ',' && bare[p] != '=':
+						return ix.at(i), false
+					}
 				}
 			}
 		}
@@ -316,10 +350,14 @@ func parseOther(f *File, src string) {
 		words = keywords
 	}
 	for _, d := range definitions(bare, words, 3000) {
-		kw, name := bare[d.kw:d.kwEnd], strings.TrimRight(strings.TrimPrefix(bare[d.name:d.nameEnd], "self."), ".:")
+		kw, name := bare[d.kw:d.kwEnd], strings.Trim(strings.TrimRight(strings.TrimPrefix(bare[d.name:d.nameEnd], "self."), ".:"), "`")
+		if kw == "extension" && name == "on" { // Dart: an extension without a name
+			name, _, _ = strings.Cut(firstWord(bare[d.nameEnd:lineEnd(bare, d.nameEnd)]), "<")
+			name = strings.TrimRight(name, "?{")
+		}
 		kind := "func"
 		switch kw {
-		case "class", "struct", "interface", "@interface", "enum", "trait", "impl", "object", "protocol", "extension", "record", "defmodule", "defprotocol", "mixin", "actor", "message", "service", "input", "union":
+		case "class", "struct", "interface", "@interface", "enum", "trait", "impl", "object", "protocol", "extension", "record", "defmodule", "defprotocol", "defimpl", "mixin", "actor", "message", "service", "input", "union":
 			kind = "class"
 		case "module", "mod", "namespace":
 			if f.Lang != "ruby" {
@@ -330,6 +368,10 @@ func parseOther(f *File, src string) {
 			kind = "type"
 		case "init":
 			continue
+		case "fn":
+			if f.Lang == "elixir" { // a function without a name
+				continue
+			}
 		}
 		if name == "" || name == "var" || name == "let" || kind != "func" && notFunc[name] && !macroName.MatchString(name) || kind == "func" && f.Lang == "c" {
 			continue // a function may be called delete or new
@@ -362,14 +404,21 @@ func parseOther(f *File, src string) {
 		}
 		seen[a] = true
 		f.Syms = append(f.Syms, Symbol{Name: name, Kind: kind, In: in, Start: a, End: max(a, e)})
-		if kind == "class" && kw != "extension" {
+		if kind == "class" && kw != "extension" && kw != "defimpl" {
 			defs[a] = kw
 		}
 	}
 	if f.Lang == "shell" {
 		for _, m := range shFunc.FindAllStringSubmatchIndex(bare, 1000) {
 			if a := ix.at(m[4]); !seen[a] {
-				e, _ := end(m[5], a, "")
+				ind := bare[m[2]:m[3]]
+				e, _ := end(m[5], a, ind)
+				for i := a; i < len(lines) && e > a; i++ { // strings over several lines can hide a brace
+					if strings.HasPrefix(lines[i], ind+"}") {
+						e = i + 1
+						break
+					}
+				}
 				f.Syms = append(f.Syms, Symbol{Name: bare[m[4]:m[5]], Kind: "func", Start: a, End: max(a, e)})
 			}
 		}
@@ -433,7 +482,8 @@ func parseOther(f *File, src string) {
 			types[y.Name] = y.Kind == "class"
 		}
 		for _, m := range onLines(methodSym, bare, 5000, func(l, next string) bool {
-			if strings.IndexByte(l, '(') < 0 && !strings.HasPrefix(strings.TrimLeft(next, " \t"), "(") {
+			p := strings.IndexByte(l, '(')
+			if p < 0 && !strings.HasPrefix(strings.TrimLeft(next, " \t"), "(") || p > 0 && strings.IndexByte(l[:p], '=') >= 0 && !(f.Lang == "c" && strings.Contains(l[:p], "operator")) {
 				return false
 			}
 			t := strings.TrimLeft(l, " \t")
@@ -466,7 +516,7 @@ func parseOther(f *File, src string) {
 			} else if ok && (f.Lang != "dart" || !types[of]) {
 				continue // a call; in Dart also a constructor with a name
 			}
-			if seen[a] || strings.HasSuffix(name, ":") || statement[name] || head == "" && notFunc[name] || notFunc[firstWord(head)] || strings.HasSuffix(head, "=") || strings.HasSuffix(head, ".") {
+			if seen[a] || strings.HasSuffix(name, ":") || statement[name] || head == "" && notFunc[name] || notFunc[firstWord(head)] || strings.HasSuffix(head, "=") || strings.HasSuffix(head, ":") && f.Lang != "c" || strings.HasSuffix(head, ".") {
 				continue
 			}
 			if f.Lang == "c" && (head == "" && !heads(bare, m[5], name, m[3] > m[2], types) || strings.Count(head, "<") > strings.Count(head, ">")) {
@@ -504,14 +554,56 @@ func parseOther(f *File, src string) {
 			f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: e})
 		}
 	} else {
+		o := own[f.Lang]
+		found := windows(bare, 0, o.keys...) // one for each line
+		for _, w := range found[:min(len(found), 20_000)] {
+			a, to := ix.at(w.from), lineEnd(bare, min(len(bare), w.to+1))
+			if seen[a] || !o.test(bare[w.from:w.to], bare[min(to, w.to+1):to]) {
+				continue
+			}
+			m := o.re.FindStringSubmatchIndex(bare[w.from:to])
+			if m == nil {
+				continue
+			}
+			for i := range m {
+				if m[i] >= 0 {
+					m[i] += w.from
+				}
+			}
+			ind := indent(bare[m[0]:m[1]])
+			y := Symbol{Name: group(bare, m, 1), Kind: "const", Start: a}
+			switch {
+			case y.Name != "" && f.Lang == "rust":
+				y.End, _ = end(m[1], a, ind)
+				y.End = max(y.End, valueEnd(lines, a, ind)) // a long table
+			case y.Name != "":
+				if y.End = valueEnd(lines, a, ind); strings.HasPrefix(bare[m[0]:], "typedef") {
+					y.Kind = "type"
+				}
+			default:
+				for i := 2; 2*i < len(m); i++ {
+					y.Name += group(bare, m, i)
+				}
+				if i := strings.LastIndexAny(y.Name, ".:"); i >= 0 {
+					y.In, y.Name = y.Name[:i], y.Name[i+1:]
+				}
+				w, body := firstWord(bare[m[1]:min(len(bare), m[1]+80)]), false
+				if y.End, body = end(m[1]-1, a, ind); !body || y.End == a || w == "willSet" || w == "didSet" {
+					continue
+				}
+				y.Kind = "func"
+			}
+			seen[a] = true
+			f.Syms = append(f.Syms, y)
+		}
 		value := func(m []int) {
 			a := ix.at(m[2])
 			if seen[a] {
 				return
 			}
 			e, l := a, lines[a-1]
-			if ownWords[f.Lang] != nil && !strings.HasSuffix(strings.TrimSpace(l), ";") {
-				e = valueEnd(lines, a, l[:len(l)-len(strings.TrimLeft(l, " \t"))])
+			if !strings.HasSuffix(strings.TrimSpace(l), ";") {
+				e = valueEnd(lines, a, indent(l))
 			}
 			seen[a] = true
 			f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: e})
@@ -534,13 +626,6 @@ func parseOther(f *File, src string) {
 			}
 		}
 	}
-	if f.Lang == "kotlin" {
-		for _, m := range near(ktValue, bare, 100, "val ", "var ") {
-			if a := ix.at(m[2]); !seen[a] {
-				f.Syms = append(f.Syms, Symbol{Name: group(bare, m, 1), Kind: "const", Start: a, End: valueEnd(lines, a, "")})
-			}
-		}
-	}
 	nest(f)
 	f.Types = ownTypes(f, defs)
 	if f.Role == "" {
@@ -548,8 +633,20 @@ func parseOther(f *File, src string) {
 	}
 	if mark := attribute[f.Lang]; mark != "" { // the attributes above belong to the definition
 		for i := range f.Syms {
-			y := &f.Syms[i]
-			for a := above(lines, y.Start, mark); a > 0 && !seen[a]; a = above(lines, a, mark) {
+			for y := &f.Syms[i]; y.Start > 1; {
+				a := 0
+				if mark == "template" {
+					a = templateStart(lines, y.Start)
+				} else {
+					e := y.Start - 1
+					for e > 1 && lines[e-1] != "" && strings.TrimSpace(lines[e-1]) == "" {
+						e-- // a comment
+					}
+					a = attributeStart(lines, e, mark)
+				}
+				if a == 0 || seen[a] {
+					break
+				}
 				y.Start = a
 			}
 		}
@@ -758,8 +855,8 @@ func heads(s string, at int, name string, indented bool, types map[string]bool) 
 // attribute says how a line with an attribute or annotation starts.
 var attribute = map[string]string{"c": "template", "java": "@", "kotlin": "@", "scala": "@", "swift": "@", "dart": "@", "csharp": "[", "rust": "#["}
 
-// above returns the first line of the attribute that ends right above line a, or 0.
-func above(lines []string, a int, mark string) int {
+// templateStart returns the first line of the template <...> that ends right above line a, or 0.
+func templateStart(lines []string, a int) int {
 	open := 0
 	for i := a - 2; i >= max(0, a-20); i-- {
 		l := strings.TrimSpace(lines[i])
@@ -768,23 +865,40 @@ func above(lines []string, a int, mark string) int {
 		}
 		for k := 0; k < len(l); k++ {
 			switch l[k] {
-			case '(', '[', '{':
+			case '(', '[', '{', '<':
 				open++
 			case ')', ']', '}':
 				open--
-			case '<':
-				if mark == "template" {
-					open++
-				}
 			case '>':
-				if mark == "template" && (k == 0 || l[k-1] != '-') {
+				if k == 0 || l[k-1] != '-' {
 					open--
 				}
 			}
 		}
 		if open >= 0 {
-			if open == 0 && strings.HasPrefix(l, mark) {
+			if open == 0 && strings.HasPrefix(l, "template") {
 				return i + 1
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
+// attributeStart returns the first line of the attribute that ends on line e, or 0.
+func attributeStart(lines []string, e int, mark string) int {
+	l := strings.TrimSpace(lines[e-1])
+	if strings.HasPrefix(l, mark) && !strings.HasSuffix(l, ";") && !strings.HasSuffix(l, "}") {
+		return e
+	}
+	if !strings.HasSuffix(l, ")") && !strings.HasSuffix(l, "]") {
+		return 0
+	}
+	for a, open := e, 0; a > 0 && a > e-60; a-- { // @Query(\n  "select 1",\n)
+		l := lines[a-1]
+		if open += strings.Count(l, ")") + strings.Count(l, "]") - strings.Count(l, "(") - strings.Count(l, "["); open <= 0 {
+			if a < e && strings.HasPrefix(strings.TrimSpace(l), mark) {
+				return a
 			}
 			return 0
 		}
@@ -805,7 +919,7 @@ func opens(s string, i int) bool {
 	for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
 		j++
 	}
-	return j < len(s) && (s[j] == '{' || s[j] == ':' || s[j] == '=' || strings.HasPrefix(s[j:], "where"))
+	return slices.ContainsFunc([]string{"{", ":", "=", "where", "->", "throws", "async", "extends ", "with ", "constructor(", "internal constructor("}, func(w string) bool { return strings.HasPrefix(s[j:], w) })
 }
 
 // depthless reports whether the line at i is indented like a member or less, so
