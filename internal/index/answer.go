@@ -101,7 +101,6 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	}
 	var tests, rest []string
 	var list []Hit
-	parts := map[int][]part{}
 	key := map[int][]string{} // the matching symbols of the best files
 	asked := map[string]bool{}
 	for _, w := range strings.Fields(strings.Join(keywords, " ")) {
@@ -123,25 +122,21 @@ func (ix *Index) find(keywords []string, tokens int) string {
 			}
 			continue
 		}
-		parts[h.I] = ix.ranges(f, q, asked, 5)
-		if len(list) < 6 {
-			for _, r := range parts[h.I] {
-				if len(text.Split(r.name)) >= 2 {
-					key[h.I] = append(key[h.I], r.name)
-				}
+		list = append(list, h)
+	}
+	t := ix.look(list, q, asked)
+	for _, h := range list[:min(6, len(list))] {
+		for _, r := range t.files[h.I].listed() {
+			if len(text.Split(r.name)) >= 2 {
+				key[h.I] = append(key[h.I], r.name)
 			}
 		}
-		list = append(list, h)
 	}
 	for main, h := range list {
 		f := ix.G.Files[h.I]
 		s := f.Path
-		if len(parts[h.I]) > 0 {
-			labels := make([]string, len(parts[h.I]))
-			for i, r := range parts[h.I] {
-				labels[i] = r.label
-			}
-			s += "  " + strings.Join(labels, ", ")
+		if l := labels(t.files[h.I].listed()); l != "" {
+			s += "  " + l
 		}
 		if main < 10 {
 			s += ix.calls(h.I, list, key)
@@ -169,7 +164,7 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		}
 		shown := map[int][]part{}
 		done, listed := ix.mentions(p, keywords, q, rank, shown)
-		if ix.excerpts(p, bestDoc, list, parts, q, shown, listed) {
+		if ix.excerpts(p, bestDoc, list, t, shown, listed) {
 			foot = footCode
 		}
 		if len(done) > 0 {
@@ -243,15 +238,6 @@ func fold(paths []string) string {
 		}
 	}
 	return strings.Join(keys, " ")
-}
-
-// part is a range of lines that fits the search words.
-type part struct {
-	label    string // as shown in the list
-	name     string // symbol name, empty for a plain range
-	in       string // " (inside 10-300)" when the range is a part of the symbol
-	from, to int    // first and last line, counted from 1
-	v        float64
 }
 
 // common matches the documents in the root that say little about the code, or
@@ -337,119 +323,6 @@ func note(s string, n int) string {
 	return "  - " + string(r)
 }
 
-// ranges picks the parts of a file that fit the search words best.
-func (ix *Index) ranges(f *x.File, q []string, asked map[string]bool, limit int) []part {
-	lines := ix.lines(f.Path)
-	if lines == nil {
-		return nil
-	}
-	idf := make([]float64, len(q))
-	pos := map[string]int{}
-	for i, w := range q {
-		idf[i] = ix.full.idf(w)
-		pos[w] = i
-	}
-	hit := make([][]int, len(lines)) // search words per line
-	for i, l := range lines {
-		text.EachWord(l, func(w string) {
-			if k, ok := pos[w]; ok {
-				hit[i] = append(hit[i], k)
-			}
-		})
-	}
-	var parts []part
-	for _, y := range f.Syms {
-		seen := make([]float64, len(q)) // a slice, as sums in map order differ in the last digit
-		text.EachWord(y.Name, func(w string) {
-			if k, ok := pos[w]; ok {
-				seen[k] = 1.5
-			}
-		})
-		size := y.End - y.Start + 1
-		if skipped(f, y) {
-			continue
-		}
-		for i := y.Start - 1; i < y.End && i < len(lines); i++ {
-			for _, k := range hit[i] {
-				if seen[k] < 1 {
-					seen[k] += .5
-				}
-			}
-		}
-		v := 0.
-		for k, n := range seen {
-			v += n * idf[k]
-		}
-		if size > 150 {
-			v *= .6
-		}
-		if v > 0 {
-			in, from, to := "", y.Start, y.End
-			if size > wide {
-				if a, b := densest(hit, idf, y.Start-1, min(y.End, len(lines))); b-a < size/2 {
-					in, from, to = inPart(y.Start, y.End), a+1, b+1
-				}
-			}
-			parts = append(parts, part{y.Name + " " + span(from, to) + in, y.Name, in, from, to, v})
-		}
-	}
-	best := 0.
-	for _, r := range parts {
-		best = max(best, r.v)
-	}
-	for i, r := range parts {
-		if asked[last(r.name)] {
-			parts[i].v = 1.01 * best // the question names this part, so it comes first
-		}
-	}
-	if len(f.Syms) > 0 {
-		parts = append(parts, open(f, lines, hit, idf)...)
-	}
-	if len(parts) == 0 { // views, routes and config: the densest groups of matching lines
-		const gap = 10
-		for i := 0; i < len(lines); i++ {
-			if len(hit[i]) == 0 {
-				continue
-			}
-			j, last := i, i
-			seen := make([]bool, len(q))
-			n := 0
-			for ; j < len(lines) && j-last <= gap && j-i < 120; j++ {
-				for _, k := range hit[j] {
-					seen[k] = true
-					n++
-				}
-				if len(hit[j]) > 0 {
-					last = j
-				}
-			}
-			v := .02 * float64(n)
-			for k, ok := range seen {
-				if ok {
-					v += idf[k]
-				}
-			}
-			from, to := i+1, last+1
-			if last-i > 40 { // a long run of weak matches: its best stretch
-				a, b := densest(hit, idf, i, last+1)
-				from, to = a+1, b+1
-			}
-			parts = append(parts, part{"lines " + span(from, to), "", "", from, to, v})
-			i = last
-		}
-		limit = min(limit, 2)
-	}
-	sort.SliceStable(parts, func(a, b int) bool { return parts[a].v > parts[b].v })
-	keep := parts[:min(limit, len(parts))]
-	var out []part
-	for _, r := range keep {
-		if r.v >= keep[0].v*.4 {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 // skipped reports whether a symbol is too wide or too thin to be worth opening.
 func skipped(f *x.File, y x.Symbol) bool {
 	return y.Kind == "class" && y.End-y.Start >= 60 && len(f.Syms) > 1 || y.Kind == "type" && strings.HasSuffix(y.Name, "Props")
@@ -476,83 +349,6 @@ func importLines(lines []string) []bool {
 		}
 	}
 	return in
-}
-
-// open scores the lines that belong to no function: fields of a class, constants
-// and statements at the top level.
-func open(f *x.File, lines []string, hit [][]int, idf []float64) []part {
-	in := importLines(lines)
-	for _, y := range f.Syms {
-		if skipped(f, y) {
-			continue
-		}
-		for i := y.Start - 1; i < y.End && i < len(lines); i++ {
-			in[i] = true
-		}
-	}
-	var out []part
-	for i := 0; i < len(lines); i++ {
-		if in[i] || len(hit[i]) == 0 {
-			continue
-		}
-		seen := make([]float64, len(idf))
-		last := i
-		for j := i; j < len(lines) && !in[j] && j-last <= 20 && j-i < 40; j++ {
-			for _, k := range hit[j] {
-				if seen[k] < 1 {
-					seen[k] += .5
-				}
-				last = j
-			}
-		}
-		v := 0.
-		for k, n := range seen {
-			v += n * idf[k]
-		}
-		from, to := max(1, i-1), min(len(lines), last+3) // a line around it
-		for from < i+1 && (in[from-1] || strings.TrimSpace(lines[from-1]) == "") {
-			from++
-		}
-		for to > last+1 && (in[to-1] || strings.TrimSpace(lines[to-1]) == "") {
-			to--
-		}
-		label := "lines " + span(from, to)
-		if from == to {
-			label = "line " + span(from, to)
-		}
-		out = append(out, part{label, "", "", from, to, v})
-		i = last
-	}
-	return out
-}
-
-// wide is the length from which a function is too long to be a useful answer.
-const wide = 100
-
-// densest finds the up to 40 lines between from and to that cover the search
-// words best, and returns the first and last line with a match.
-func densest(hit [][]int, idf []float64, from, to int) (int, int) {
-	best, a, b := 0., from, to-1
-	for i := from; i < to; i++ {
-		if len(hit[i]) == 0 {
-			continue
-		}
-		seen := map[int]bool{}
-		v, last := 0., i
-		for j := i; j < to && j < i+40; j++ {
-			for _, k := range hit[j] {
-				if v += .1 * idf[k]; !seen[k] {
-					seen[k] = true
-					v += idf[k]
-				}
-				last = j
-			}
-		}
-		if v > best {
-			best, a, b = v, i, last
-		}
-	}
-	return max(from, a-2), min(to-1, b+2)
 }
 
 func span(a, b int) string {

@@ -63,16 +63,23 @@ and can send them as keywords.
 
 ## 5. Answer
 
-- **Files with line ranges**, best first. A range is a function, a small class, or a group of matching
-  lines outside of functions, such as the fields of a long class. A function that the question names
-  exactly comes first in its file. Files with a weak match follow in one folded line, so that they can
-  be found but cost little.
+- **Files with line ranges**, best first. A range is a function, a small class, the best stretches of a
+  function longer than 60 lines, or a group of matching lines outside of functions, such as the fields
+  of a long class. A function that the question names exactly comes first in its file. Files with a weak
+  match follow in one folded line, so that they can be found but cost little.
 - **Every line** with an exact option or constant, when few files hold it. For a number only the lines
   close to the topic.
-- **Quoted text** of the best parts with line numbers, masked for secrets. The document about the topic
-  comes first when there is one. A Markdown file in the root counts too when it holds at least half of
+- **Quoted text** of the best parts with line numbers, masked for secrets. The parts of all listed files
+  compete for a fixed space, so there are many short quotes and not a few long ones. They are printed file
+  by file. The document about the topic comes first when there is one. A Markdown file in the root counts too when it holds at least half of
   the question, except README, AGENTS, CLAUDE, CHANGELOG and the like. Below a quoted function, one
   line names the constants and helpers of the same file that it uses.
+
+`parts.go` rates the ranges with BM25, like the files. Three things differ. A word is rare when few
+blocks of 20 lines in the listed files hold it, because a word that names the topic is everywhere in
+them. Words that stand close together count more, and so does a part that holds more of the different
+words. A word with the same beginning, such as `rotation` for `rotate`, counts a quarter. The comment
+right above a function belongs to it.
 
 The size is counted in tokens at 3.5 bytes each. An answer never exceeds 20,480 bytes, because VS Code
 moves larger tool results to a file and shows the model only the start. Its older Local agent does the

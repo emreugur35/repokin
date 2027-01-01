@@ -3,7 +3,6 @@ package index
 import (
 	"fmt"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -230,34 +229,25 @@ func (ix *Index) spelled(word string, files []*x.File) []*x.File {
 // lookup reads files side by side and keeps the lines that match.
 func (ix *Index) lookup(files []*x.File, match func(f *x.File, lines []string) []int) []found {
 	out := make([]found, len(files))
-	var wg sync.WaitGroup
-	n := min(runtime.NumCPU(), 8)
-	for w := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := w; i < len(files); i += n {
-				lines := ix.lines(files[i].Path)
-				out[i].file = files[i]
-				at := match(files[i], lines)
-				if len(at) == 0 {
-					continue
-				}
-				secret, in := keyFile(lines), importLines(lines)
-				if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return in[k] && !strings.ContainsAny(lines[k], "=;(") || imports(lines[k]) }); len(used) > 0 {
-					at = used // the import says nothing that the use does not say
-				}
-				for _, k := range at {
-					s := "[not shown, the file holds a private key]"
-					if !secret {
-						s = cutLine(maskFor(files[i].Lang, lines, k))
-					}
-					out[i].lines = append(out[i].lines, mention{k + 1, inside(files[i], lines, k+1), s})
-				}
+	each(len(files), func(i int) {
+		lines := ix.lines(files[i].Path)
+		secret := keyFile(lines)
+		out[i].file = files[i]
+		at := match(files[i], lines)
+		if len(at) > 0 {
+			in := importLines(lines)
+			if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return in[k] && !strings.ContainsAny(lines[k], "=;(") || imports(lines[k]) }); len(used) > 0 {
+				at = used // the import says nothing that the use does not say
 			}
-		}()
-	}
-	wg.Wait()
+		}
+		for _, k := range at {
+			s := "[not shown, the file holds a private key]"
+			if !secret {
+				s = cutLine(maskFor(files[i].Lang, lines, k))
+			}
+			out[i].lines = append(out[i].lines, mention{k + 1, inside(files[i], lines, k+1), s})
+		}
+	})
 	return slices.DeleteFunc(out, func(f found) bool { return len(f.lines) == 0 })
 }
 

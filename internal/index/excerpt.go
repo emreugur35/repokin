@@ -2,7 +2,6 @@ package index
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -12,25 +11,24 @@ import (
 )
 
 // Limits of the excerpts.
-var (
+const (
+	codeTokens  = 1500 // all quoted code: many short parts hold the answer more often than a few long ones
+	blockTokens = 650  // one part
+	askedTokens = 1100 // a function that the question names: agents open the rest of it anyway
 	maxLines    = 45   // code lines of one part
-	firstLines  = 100  // the same for the best part
-	blockTokens = 650  // a single function must not use up the answer
-	firstTokens = 1400 // the same for the best part: agents open the rest of it anyway
+	askedLines  = 100  // the same for a function that the question names
+	minWeight   = .05  // parts that are so much weaker than the best one are left out
 	wholeTokens = 2200 // a document up to this size is shown in full
 	shortTokens = 1300 // the same behind a list of lines
 	openTokens  = 900  // the opening of a longer document
 	docTokens   = 450  // each further section
 	lineChars   = 300  // longer code lines are generated or data
-	maxParts    = 8
-	minWeight   = .45 // weaker parts are left out even when there is space
 )
 
 // excerpts adds the text of the best matches: the document about the topic first,
-// then the parts of code that fit best, with one place where each is used.
-// It reports whether anything was added.
+// then the parts of code that fit best. It reports whether anything was added.
 // Parts in shown are left out; behind a list of lines the document is kept short.
-func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part, q []string, shown map[int][]part, listed bool) bool {
+func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, t *topic, shown map[int][]part, listed bool) bool {
 	any := false
 	if doc != nil {
 		if lines := ix.source(doc.Path); lines != nil {
@@ -38,71 +36,75 @@ func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, parts map[int][]part
 			if listed {
 				whole = shortTokens
 			}
-			any = ix.document(p, doc, lines, q, whole)
+			any = ix.document(p, doc, lines, t.words, whole)
 		}
 	}
-	type pick struct {
-		i int
-		part
-		w float64
-	}
-	top := 0.
-	for _, h := range list {
-		for _, r := range parts[h.I] {
-			top = max(top, r.v)
-		}
-	}
-	var picks []pick
-	for k, h := range list {
-		if k == 10 {
-			break
-		}
-		for n, r := range parts[h.I] {
-			if r.name == "" && r.to-r.from < 1 {
-				continue // one line alone says little
-			}
-			picks = append(picks, pick{h.I, r, math.Pow(h.Score, 1.5) * math.Pow(r.v/top, .7) * (1 - .1*float64(n))})
-			if last := &picks[len(picks)-1]; r.name == "" {
-				last.w *= .85 // words that stand near each other are a weaker sign than a name
-			} else if r.to-r.from < 3 {
-				last.w *= .5 // a constant alone explains little
-			}
-		}
-	}
-	for n := 0; n < maxParts && len(picks) > 0; {
-		best := 0
-		for k := range picks {
-			if picks[k].w > picks[best].w {
-				best = k
-			}
-		}
-		c := picks[best]
-		picks = append(picks[:best], picks[best+1:]...)
-		if c.w < minWeight && n > 1 {
-			break
-		}
-		f := ix.G.Files[c.i]
-		lines := ix.source(f.Path)
-		limit := blockTokens
-		if n == 0 {
-			limit = firstTokens
-		}
-		if overlaps(shown[c.i], c.part) || lines == nil || c.to > len(lines) {
-			continue
-		}
-		to := p.excerpt(f, c.name+c.in, lines, c.from, c.to, limit)
-		if to == 0 {
-			continue
-		}
-		any = true
-		n++
-		c.to = to // the rest was cut
-		shown[c.i] = append(shown[c.i], c.part)
-		if c.name != "" {
-			p.helpers(f, lines, c.part, q)
-		}
-	}
+	c := &page{left: min(p.left, codeTokens)}
+	before := c.left
+	any = c.code(list, t, shown) || any
+	p.left -= before - c.left
+	p.b.WriteString(c.b.String())
 	return any
+}
+
+// code quotes the parts of all listed files that fit best, as many as there is
+// space for. They are printed file by file in the order of their lines.
+func (p *page) code(list []Hit, t *topic, shown map[int][]part) bool {
+	type pick struct {
+		part
+		file  int
+		w     float64
+		quote string
+	}
+	var picks, out []pick
+	for _, h := range list {
+		for _, r := range t.files[h.I].parts {
+			if r.name != "" || r.to > r.from { // one line alone says little
+				picks = append(picks, pick{part: r, file: h.I, w: h.Score * r.v})
+			}
+		}
+	}
+	sort.SliceStable(picks, func(i, j int) bool { return picks[i].w > picks[j].w })
+	place := map[int]int{}
+	for _, c := range picks {
+		if p.left < 100 || c.w < minWeight*picks[0].w {
+			break
+		}
+		s := t.files[c.file]
+		if overlaps(shown[c.file], c.part) || keyFile(s.lines) {
+			continue
+		}
+		limit, name := blockTokens, c.name
+		if c.asked {
+			limit = askedTokens
+		}
+		if c.in != "" {
+			name += " (inside " + c.in + ")"
+		}
+		b := &page{left: p.left}
+		if c.to = b.excerpt(s.f, name, s.lines, c.from, c.to, limit); c.to == 0 { // the rest was cut
+			continue
+		}
+		if c.name != "" {
+			b.helpers(s.f, s.lines, c.part, t.words)
+		}
+		p.left, c.quote = b.left, b.b.String()
+		shown[c.file] = append(shown[c.file], c.part)
+		if _, ok := place[c.file]; !ok {
+			place[c.file] = len(place)
+		}
+		out = append(out, c)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if a, b := place[out[i].file], place[out[j].file]; a != b {
+			return a < b
+		}
+		return out[i].from < out[j].from
+	})
+	for _, c := range out {
+		p.b.WriteString(c.quote)
+	}
+	return len(out) > 0
 }
 
 // helpers names what the quoted lines use from the rest of their file: constants
@@ -274,8 +276,8 @@ func keyFile(lines []string) bool {
 func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit int) int {
 	head := "\n== " + text.Mask(f.Path) + " "
 	high := maxLines
-	if limit == firstTokens {
-		high = firstLines
+	if limit == askedTokens {
+		high = askedLines
 	}
 	if to-from < high+high/3 && text.Tokens(strings.Join(lines[from-1:to], "\n"))+3*(to-from) < limit+limit/3 {
 		high, limit = high+high/3, limit+limit/3 // almost all of it fits, and a cut invites to open the rest
