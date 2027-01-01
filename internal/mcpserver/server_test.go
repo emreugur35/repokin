@@ -232,3 +232,19 @@ func TestToolListStaysSmall(t *testing.T) {
 		t.Errorf("%d tools with %d bytes %v", len(r.Tools), len(b), err)
 	}
 }
+
+func TestLongAnswersComeInParts(t *testing.T) {
+	line := strings.Repeat("x", 99) + "\n"
+	for _, s := range []string{"", "a", strings.Repeat(line, 79), strings.Repeat(line, 204), strings.Repeat("y", 20000), strings.Repeat(line, 100) + strings.Repeat("ş", 5000)} {
+		joined := ""
+		for _, c := range answer(s, false).Content {
+			p := c.(*mcp.TextContent).Text
+			if joined += p; len(p) > partSize && strings.Contains(p[:partSize], "\n") {
+				t.Errorf("a part has %d bytes", len(p))
+			}
+		}
+		if joined != s {
+			t.Errorf("%d bytes became %d", len(s), len(joined))
+		}
+	}
+}

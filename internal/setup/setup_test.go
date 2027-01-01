@@ -223,7 +223,44 @@ func TestDoctorKnowsOtherAgents(t *testing.T) {
 	}
 }
 
-// Claude Code reads CLAUDE.md only, the others AGENTS.md.
+// Claude Code reads AGENTS.md only in a project without a file of its own.
+func TestClaudeFiles(t *testing.T) {
+	for file, want := range map[string]string{"": "AGENTS.md", "CLAUDE.md": "CLAUDE.md", ".claude/CLAUDE.md": ".claude/CLAUDE.md", "CLAUDE.local.md": "CLAUDE.local.md"} {
+		dir := t.TempDir()
+		_ = os.Mkdir(filepath.Join(dir, ".claude"), 0o755)
+		write(t, dir, "AGENTS.md", "# A\n")
+		if file != "" {
+			write(t, dir, file, "# C\n")
+		}
+		initIn(t, dir, "", true)
+		if out, _ := doctor(dir); strings.Contains(out, "init claude -write") != (file != "") {
+			t.Errorf("%q: %s", file, out)
+		}
+		initIn(t, dir, "claude", true)
+		if out, ok := doctor(dir); !ok || strings.Contains(out, "WARN") || !strings.Contains(read(t, dir, want), "find_context") {
+			t.Errorf("%q: %s", file, out)
+		}
+		if file == "" {
+			continue
+		}
+		write(t, dir, file, "See @AGENTS.md\n")
+		if out := initIn(t, dir, "claude", true); strings.Contains(read(t, dir, file), "find_context") || !strings.Contains(out, "AGENTS.md is up to date") {
+			t.Errorf("%q with an import: %s", file, out)
+		}
+	}
+}
+
+// Only Copilot shows the tool as server-find_context.
+func TestNameOfTheToolForEachAgent(t *testing.T) {
+	for _, c := range clients {
+		out := initIn(t, t.TempDir(), c.name, false)
+		if got := strings.Contains(out, "`context-find_context`") && strings.Contains(out, "tool_search_tool"); got != (c.name == "vscode") {
+			t.Errorf("%s: %s", c.name, out)
+		}
+	}
+}
+
+// Copilot reads only AGENTS.md here.
 func TestSeparateInstructionFiles(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "AGENTS.md", "# A\n\n## Rules\n")

@@ -75,7 +75,8 @@ and can send them as keywords.
   line names the constants and helpers of the same file that it uses.
 
 The size is counted in tokens at 3.5 bytes each. An answer never exceeds 20,480 bytes, because VS Code
-moves larger tool results to a file and shows the model only the start.
+moves larger tool results to a file and shows the model only the start. Its older Local agent does the
+same with every single part above 8,192 characters, so a long answer is sent as two or three parts.
 
 ## Code map
 

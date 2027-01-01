@@ -25,7 +25,8 @@ bin/repokin eval -C ~/some/repo -history               # search quality before a
 - Read project files for the index only through `scan.Tree` or its `Reader`, and call git only through
   `scan.git`. They keep reads inside the project and switch off settings that could start programs.
 - Every text that leaves the program goes through `text.Mask` or `text.MaskCode`.
-- An answer stays at or below 20,480 bytes. VS Code hides longer ones from the model.
+- An answer stays at or below 20,480 bytes and is sent in parts of at most 8,000 bytes (`answer` in
+  `internal/mcpserver/server.go`). VS Code hides longer answers and longer parts from the model.
 - Tool names, descriptions and parameters are sent with every request: keep them short
   (`TestToolListStaysSmall`), and change them rarely, because VS Code refuses the first call after a change.
 - A claim in an answer, such as "a grep gives the same lines", must be true. Models act on it.

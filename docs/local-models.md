@@ -52,4 +52,5 @@ model opens files. If your context is very small, tell the model in `AGENTS.md` 
 `budget`: 1000 gives the file list without any code.
 
 VS Code moves a tool result above 20,480 bytes to a file and shows the model only its start. repokin
-stays below that size, whatever `budget` the model asks for.
+stays below that size, whatever `budget` the model asks for. Other agents cut earlier; see the notes on
+Cline and Codex in [clients.md](clients.md).

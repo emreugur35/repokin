@@ -32,6 +32,10 @@ const (
 // section is the text for AGENTS.md. In tests a section of its own was followed
 // in 6 of 6 questions, a line inside a table in 3 of 6.
 func section(name string) string {
+	search := "`tool_search_tool`"
+	if name == "" {
+		search = "the search for tools that you have"
+	}
 	return begin + `
 ## Finding code (first step)
 
@@ -39,12 +43,13 @@ Before any grep, glob or file read, call the MCP tool ` + "`" + tool(name) + "`"
 It returns the files, line ranges and exact current text for the topic. Answer from that text when it is enough.
 Otherwise open only listed ranges it did not show, and use grep for what is missing.
 For a review or a security question use the answer only as a list of places and read those files in full.
-If the tool is not in your tool list, load it first with ` + "`tool_search_tool`" + ` (query: find_context).
+If the tool is not in your tool list, load it first with ` + search + ` (query: find_context).
 ` + end + "\n"
 }
 
-// tool is the name of find_context as the agent shows it. Without the name of a
-// server it is the plain one, for projects with several entries.
+// tool is the name of find_context as Copilot shows it. Other agents put the name
+// of the server in front in another way, so for them, and for projects with several
+// entries, it is the plain one.
 func tool(name string) string {
 	if name == "" {
 		return "find_context"
@@ -67,12 +72,12 @@ func entry(bin string) string {
 	return `{ "type": "stdio", "command": ` + q(bin) + `, "args": ["mcp"], "tools": ["*"], "deferTools": "never", "alwaysLoad": true }`
 }
 
-// clients lists the formats, checked against the documentation in December 2026.
+// clients lists the formats, checked against the documentation in January 2027.
 var clients = []client{
 	{"vscode", ".mcp.json", nil},
 	{"claude", ".mcp.json", nil},
 	{"cursor", ".cursor/mcp.json", func(b string) string {
-		return `{ "mcpServers": { "context": { "type": "stdio", "command": ` + q(b) + `, "args": ["mcp"] } } }`
+		return `{ "mcpServers": { "context": { "type": "stdio", "command": ` + q(b) + `, "args": ["mcp", "-C", "${workspaceFolder}"] } } }` // it may start servers in the user folder
 	}},
 	{"codex", ".codex/config.toml", func(b string) string {
 		return "[mcp_servers.context]\ncommand = " + q(b) + "\nargs = [\"mcp\"]"
@@ -86,10 +91,18 @@ var clients = []client{
 	{"kilo", "kilo.jsonc", func(b string) string {
 		return `{ "mcp": { "context": { "type": "local", "command": [` + q(b) + `, "mcp"], "enabled": true } } }`
 	}},
-	{"cline", "a terminal", func(b string) string { return "cline mcp add context --yes -- " + shell(b) + " mcp" }},
+	{"junie", ".junie/mcp/mcp.json", plainEntry},
+	{"antigravity", ".agents/mcp_config.json", plainEntry},
+	{"cline", "a terminal", func(b string) string {
+		return "cline mcp add context --yes -- " + shell(b) + " mcp\nexport CLINE_MESSAGE_BUILDER_MAX_TOOL_RESULT_CHARS=24000   # where Cline or its editor starts; otherwise it cuts the middle out of an answer"
+	}},
 	{"continue", ".continue/mcpServers/context.yaml", func(b string) string {
 		return "name: context\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: context\n    command: " + q(b) + "\n    args: [\"mcp\"]"
 	}},
+}
+
+func plainEntry(b string) string {
+	return `{ "mcpServers": { "context": { "command": ` + q(b) + `, "args": ["mcp"] } } }`
 }
 
 var plainPath = regexp.MustCompile(`^[\w./:@%+=,-]+$`)
@@ -148,8 +161,7 @@ func Init(w io.Writer, root, bin, name string, write bool) error {
 			where = "Run in " + c.file
 		}
 		fmt.Fprintf(w, "%s:\n\n%s\n\n", where, c.text(bin))
-		b, _ := os.ReadFile(filepath.Join(root, ".mcp.json"))
-		key = shown(append(entryNames(b), server))
+		key = ""
 	} else {
 		old, err := os.ReadFile(filepath.Join(root, c.file))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -192,6 +204,8 @@ func Init(w io.Writer, root, bin, name string, write bool) error {
 	}
 	if neutral(string(old)) {
 		key = "" // right for every agent, so it stays
+	} else if name == "claude" && (doc != "AGENTS.md" || !strings.Contains(string(old), begin)) {
+		key = "" // Copilot does not read it, or nobody wrote it for Copilot yet
 	}
 	next, state := addSection(string(old), section(key))
 	switch {
@@ -211,9 +225,6 @@ func Init(w io.Writer, root, bin, name string, write bool) error {
 			return err
 		}
 		fmt.Fprintf(w, "%s: %s the section \"Finding code\"\n", doc, state)
-	}
-	if name == "claude" && !exists(root, "CLAUDE.md") {
-		fmt.Fprintln(w, "Claude Code reads CLAUDE.md, which this project does not have. Link it: ln -s AGENTS.md CLAUDE.md")
 	}
 	if name != "claude" && doc == "CLAUDE.md" {
 		fmt.Fprintln(w, "Many agents read only AGENTS.md, which this project does not have. Link it: ln -s CLAUDE.md AGENTS.md")
@@ -249,20 +260,23 @@ func shown(names []string) string {
 	return names[0]
 }
 
-// others returns the usual name once for each other agent whose file starts repokin.
+// others returns an empty name when the file of another agent starts repokin: each
+// agent shows the tool in its own way, so only the plain name is right for all.
 func others(root string) []string {
-	var out []string
 	for _, c := range clients {
 		if c.text != nil && len(starts(root, c.file)) > 0 {
-			out = append(out, server)
+			return []string{""}
 		}
 	}
-	return out
+	return nil
 }
 
-// neutral reports whether a file has the section that is right for every agent.
+// neutral reports whether a file has the section that is right for every agent,
+// from this version or an earlier one.
 func neutral(s string) bool {
-	return strings.Contains(strings.ReplaceAll(s, "\r\n", "\n"), section(""))
+	_, s, _ = strings.Cut(s, begin)
+	s, _, ok := strings.Cut(s, end)
+	return ok && strings.Contains(s, "`"+tool("")+"`")
 }
 
 func quote(l []string) string {
@@ -278,28 +292,34 @@ func exists(root, name string) bool {
 	return err == nil
 }
 
-// separate reports whether a project has a CLAUDE.md of its own beside AGENTS.md,
-// so that Claude Code does not see what AGENTS.md says.
-func separate(root string) bool {
-	a, err := os.Stat(filepath.Join(root, "AGENTS.md"))
-	if err != nil {
-		return false
+// forClaude returns the file that Claude Code reads in place of AGENTS.md, or "".
+// It reads AGENTS.md when there is none of these, or when one of them imports it.
+func forClaude(root string) string {
+	a, _ := os.Stat(filepath.Join(root, "AGENTS.md"))
+	first := ""
+	for _, n := range []string{"CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"} {
+		st, err := os.Stat(filepath.Join(root, n))
+		if err != nil {
+			continue
+		}
+		b, _ := os.ReadFile(filepath.Join(root, n))
+		if a != nil && (os.SameFile(a, st) || strings.Contains(string(b), "@AGENTS.md") || strings.Contains(string(b), "@../AGENTS.md")) {
+			return ""
+		}
+		if first == "" {
+			first = n
+		}
 	}
-	c, err := os.Stat(filepath.Join(root, "CLAUDE.md"))
-	if err != nil || os.SameFile(a, c) {
-		return false
-	}
-	b, err := os.ReadFile(filepath.Join(root, "CLAUDE.md"))
-	return err == nil && !strings.Contains(string(b), "@AGENTS.md")
+	return first
 }
 
 // instructionFile is the file that the agent reads. A second file is never made,
 // because some agents then stop reading the first one.
 func instructionFile(root, agent string) string {
-	if exists(root, "AGENTS.md") && !(agent == "claude" && separate(root)) || !exists(root, "CLAUDE.md") {
-		return "AGENTS.md"
+	if own := forClaude(root); own != "" && (agent == "claude" || own == "CLAUDE.md" && !exists(root, "AGENTS.md")) {
+		return own
 	}
-	return "CLAUDE.md"
+	return "AGENTS.md"
 }
 
 type config struct {
@@ -541,7 +561,7 @@ func Doctor(w io.Writer, root string) bool {
 	names := entryNames(b)
 	switch {
 	case err != nil && other:
-		say("OK", "no .mcp.json; Claude Code needs it, and VS Code when it has no .vscode/mcp.json")
+		say("OK", "no .mcp.json; Claude Code and new sessions of Copilot need it")
 		if l := append(vscodeNames(root), others(root)...); len(l) > 0 {
 			name = shown(l)
 		}
@@ -575,8 +595,9 @@ func Doctor(w io.Writer, root string) bool {
 		say("WARN", "%s also starts repokin; one entry in .mcp.json is enough", vscode)
 	}
 	docs := []string{instructionFile(root, "")}
-	if separate(root) {
-		docs = append(docs, "CLAUDE.md")
+	own := forClaude(root)
+	if own != "" && own != docs[0] && exists(root, docs[0]) {
+		docs = append(docs, own)
 	}
 	told := false
 	for _, d := range docs {
@@ -591,8 +612,8 @@ func Doctor(w io.Writer, root string) bool {
 			say("FAIL", "no AGENTS.md or CLAUDE.md, so nothing tells the model to call the tool; run: repokin init -write")
 		case at < 0 && !told:
 			say("FAIL", "%s does not mention find_context; run: repokin init -write", doc)
-		case at < 0 && doc == "CLAUDE.md":
-			say("WARN", "CLAUDE.md does not mention find_context, and Claude Code reads no other file; run: repokin init claude -write")
+		case at < 0 && doc == own:
+			say("WARN", "%s does not mention find_context, and because of it Claude Code does not read AGENTS.md; run: repokin init claude -write", doc)
 		case at < 0:
 			say("WARN", "%s does not mention find_context, so agents that read it will not call the tool; run: repokin init -write", doc)
 		case !strings.Contains(s, tool(name)) && !strings.Contains(s, "`find_context`"):
@@ -602,9 +623,13 @@ func Doctor(w io.Writer, root string) bool {
 		default:
 			say("OK", "%s tells the model to call the tool", doc)
 		}
-		if next, state := addSection(s, section(name)); state == "updated" && next != s && !neutral(s) {
+		want := name
+		if neutral(s) {
+			want = ""
+		}
+		if next, state := addSection(s, section(want)); state == "updated" && next != s {
 			run := "repokin init -write"
-			if doc == "CLAUDE.md" && len(docs) > 1 {
+			if doc == own && len(docs) > 1 {
 				run = "repokin init claude -write"
 			}
 			say("WARN", "the section in %s is from another version; run: %s", doc, run)

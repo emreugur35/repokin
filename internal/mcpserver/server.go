@@ -260,8 +260,23 @@ func add[In any](s *mcp.Server, l *lazy, name, title, desc, example string, f fu
 	})
 }
 
+// partSize is below the 8,192 characters from which on the Local agent of VS Code
+// puts a part of an answer into a file and shows the model only its path.
+const partSize = 8000
+
+// answer sends a text in parts that end with a line.
 func answer(s string, isErr bool) *mcp.CallToolResult {
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}, IsError: isErr}
+	r := &mcp.CallToolResult{IsError: isErr}
+	for len(s) > partSize {
+		at := strings.LastIndexByte(s[:partSize], '\n') + 1
+		if at == 0 { // one long line stays whole
+			break
+		}
+		r.Content = append(r.Content, &mcp.TextContent{Text: s[:at]})
+		s = s[at:]
+	}
+	r.Content = append(r.Content, &mcp.TextContent{Text: s})
+	return r
 }
 
 // Serve runs the server until the client closes stdin.

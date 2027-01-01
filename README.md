@@ -37,8 +37,8 @@ cd ~/your-project
 /path/to/bin/repokin doctor        # checks the connection
 ```
 
-`init` knows VS Code, Claude Code, Cursor, Codex, Zed, opencode, Kilo, Cline and Continue, for example
-`repokin init codex`. See [docs/clients.md](docs/clients.md).
+`init` knows VS Code, Claude Code, Cursor, Codex, Zed, opencode, Kilo, Junie, Antigravity, Cline and
+Continue, for example `repokin init codex`. See [docs/clients.md](docs/clients.md).
 
 ## What the agent gets
 

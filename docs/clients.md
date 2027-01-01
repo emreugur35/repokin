@@ -12,8 +12,10 @@ configuration files of the other agents, and never anything outside the project.
 | Zed | `.zed/settings.json` | no |
 | opencode | `opencode.json` | no |
 | Kilo | `kilo.jsonc` | no |
+| Junie | `.junie/mcp/mcp.json` | no |
+| Antigravity | `.agents/mcp_config.json` | no |
 | Cline | command in a terminal | no |
-| Continue | `.continue/mcpServers/context.yaml` | no |
+| Continue (no longer maintained) | `.continue/mcpServers/context.yaml` | no |
 
 ## Two parts are needed
 
@@ -37,7 +39,9 @@ inside a table in 3 of 6.
 The section stands between two comment lines. Run `init -write` again after an update of repokin and it
 replaces only that part. `repokin doctor` tells you when the section is from another version. The section
 goes into `CLAUDE.md` when the project has no `AGENTS.md`, or with `init claude` when both files exist and
-`CLAUDE.md` has a text of its own.
+`CLAUDE.md` has a text of its own. Copilot shows the tool as `context-find_context`. Every agent builds
+that name in another way, so the section for the others, and for a project with several agents, says only
+`find_context`.
 
 ## Notes for single agents
 
@@ -45,11 +49,28 @@ goes into `CLAUDE.md` when the project has no `AGENTS.md`, or with `init claude`
 `deferTools` is meant to prevent that and works in the Copilot runtime, but VS Code 1.151 drops it when
 it reads `.mcp.json`. That is why the section in `AGENTS.md` also names `tool_search_tool`. VS Code also
 keeps a copy of the tool descriptions: after an update of repokin the first call may fail once with
-"tool catalog changed". Ask again in a new chat.
+"tool catalog changed". Ask again in a new chat. An entry in `.vscode/mcp.json` belongs to the older
+Local agent; new Copilot sessions read `.mcp.json`.
 
-**Claude Code** reads `CLAUDE.md`, not `AGENTS.md`. If your project has only `AGENTS.md`, link it:
-`ln -s AGENTS.md CLAUDE.md`. A `CLAUDE.md` that imports `@AGENTS.md` also works, but VS Code then loads
-the text twice.
+**Claude Code** reads `AGENTS.md` since version 2.1.277, but only when the project has no `CLAUDE.md`,
+`.claude/CLAUDE.md` or `CLAUDE.local.md`. With one of these, `init claude -write` puts the section there.
+For older versions link the file: `ln -s AGENTS.md CLAUDE.md`. A `CLAUDE.md` that imports `@AGENTS.md`
+also works, but VS Code then loads the text twice.
+
+**Cursor** may start a server in your user folder, which repokin refuses to index. The entry of
+`init cursor` therefore names the project with `"-C", "${workspaceFolder}"`.
+
+**Cline** cuts the middle out of every answer above 8,000 characters. `init cline` prints the variable
+that raises this limit. Set it where Cline, or the editor with Cline, is started.
+
+**Codex** reads `.codex/config.toml` only in projects that you trust. For a model that it does not know,
+such as most local ones, it cuts the middle out of answers above 12,000 bytes. Since version 0.180 you can
+raise that for this tool:
+
+```toml
+[mcp_servers.context.tools.find_context]
+output_token_limit = 6000
+```
 
 **opencode** hides tools behind its Code Mode unless `codemode` is `false`. `init opencode` sets it.
 
