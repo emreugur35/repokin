@@ -72,7 +72,18 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	if len(ix.G.Files)+len(ix.docFiles) == 0 {
 		return text.Mask(ix.Root) + " holds no file in a language that is searched here. Use grep." + ix.gapNote(true)
 	}
-	hits := ix.Search(keywords)
+	ui, shows, asked := ix.uiTexts(keywords), map[string]bool{}, map[string]bool{}
+	for _, t := range ui {
+		for _, f := range t.used {
+			shows[f.file.Path] = true
+			for _, m := range f.lines {
+				if n := last(m.in); len(text.Split(n)) > 1 {
+					asked[n] = true
+				}
+			}
+		}
+	}
+	hits := ix.search(keywords, shows)
 	docs := best(ix.docs.score(q))
 	confs := ix.searchConf(keywords, q)
 	if len(hits) == 0 && len(docs) == 0 && len(confs) == 0 {
@@ -88,7 +99,6 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	var tests, rest []string
 	var list, weak []Hit
 	key := map[int][]string{} // the matching symbols of the best files
-	asked := map[string]bool{}
 	for _, w := range strings.Fields(strings.Join(keywords, " ")) {
 		if w = last(strings.Trim(w, "()$`'\",;")); len(text.Split(w)) > 1 {
 			asked[w] = true
@@ -160,9 +170,10 @@ func (ix *Index) find(keywords []string, tokens int) string {
 			rank[ix.G.Files[h.I].Path] = k
 		}
 		shown := map[int][]part{}
+		told := p.uiBlock(ui, rank)
 		done, listed := ix.mentions(p, keywords, q, rank, shown)
 		whole := wholeTokens
-		if listed {
+		if listed || told {
 			whole = shortTokens
 		}
 		if ix.quoteConf(p, confs, t.best) {

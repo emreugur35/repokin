@@ -527,7 +527,10 @@ func order(l []Hit) []Hit {
 
 // Search ranks code files for the phrases: names and content by BM25, then one
 // step along the links of the best ten.
-func (ix *Index) Search(phrases []string) []Hit {
+func (ix *Index) Search(phrases []string) []Hit { return ix.search(phrases, nil) }
+
+// search also takes files that are known to show a text of the question.
+func (ix *Index) search(phrases []string, shows map[string]bool) []Hit {
 	q := text.Query(phrases)
 	for _, b := range [...]*bm25{ix.name, ix.full, ix.docs, ix.conf} {
 		clear(b.post)
@@ -569,6 +572,11 @@ func (ix *Index) Search(phrases []string) []Hit {
 					break
 				}
 			}
+		}
+	}
+	for i, f := range ix.G.Files {
+		if shows[f.Path] {
+			s[i] += .5
 		}
 	}
 	r := best(s)

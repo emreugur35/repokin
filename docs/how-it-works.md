@@ -19,13 +19,13 @@ Every call repeats this step and compares size and modification time. Only chang
 After a change the links are worked out anew, which takes 3 to 7 ms for 1,000 files. There is no table of
 all words that would have to follow: a question asks every file for its words, about 1 ms for 1,000 files.
 So the answer is right after an edit, a pull or a branch switch, and there is no index that could go
-stale. An unchanged project costs about 15 to 30 ms per call, one with 22,500 files about 80 ms. Most of
-that is git itself.
+stale. An unchanged project costs about 10 to 25 ms per call, one with 22,500 files about 80 ms. Most of
+that is git itself. [algorithms.md](algorithms.md) explains why there is no index over the text.
 
 Three kinds of files are read: code, documents (`.md`, `.rst`, `.txt` below `docs`), and config files:
 workflows, build files, settings, `.env.example`, table definitions, translations. Of config files, repokin
-leaves out what no person wrote or nobody asks about: lock files, fixtures, snapshots, files above 130 kB,
-more than 12 files of one type in one folder, JSON that is a list, and all but one language of a
+leaves out what no person wrote or nobody asks about: lock files, fixtures, snapshots, files above 130 kB
+(except YAML), rows of tables, more than 12 files of one type in one folder, JSON that is a list, and all but one language of a
 translation.
 
 ## 2. Parsed files
