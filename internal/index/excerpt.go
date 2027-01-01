@@ -12,7 +12,7 @@ import (
 )
 
 // Limits of the excerpts.
-const (
+var (
 	maxLines    = 45   // code lines of one part
 	firstLines  = 100  // the same for the best part
 	blockTokens = 650  // a single function must not use up the answer

@@ -8,6 +8,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -329,12 +330,14 @@ func words(v map[string]float64, s string, w float64) {
 
 // Weights of the ranking. They were chosen on 16 repositories in nine languages:
 // a commit title had to find the files of its commit.
-const (
+var (
 	k1       = 1.2
 	bLength  = .6 // how much a long file counts less
 	nameOnly = .4 // share of the index that holds only names; the rest has content too
 	coverage = .2 // how much a file loses for the search terms it does not have
-	onward   = .5 // what a file passes on to the files it is linked with
+	onward   = .2 // what a file passes on to the files it is linked with
+	inPath   = .5 // bonus for search words in the file name and its folder
+	aside    = .7 // what is left for examples, fixtures and the like
 )
 
 type posting struct {
@@ -512,6 +515,17 @@ func (ix *Index) Search(phrases []string) []Hit {
 		}
 		s[i] *= math.Pow(has/all, coverage)
 	}
+	top := 0.
+	for _, v := range s {
+		top = max(top, v)
+	}
+	for i := range s {
+		p := ix.G.Files[i].Path
+		s[i] += inPath * top * inName(p, q)
+		if side.MatchString(p) {
+			s[i] *= aside
+		}
+	}
 	for _, p := range phrases { // an exact symbol name is the strongest hint there is
 		p = strings.Trim(strings.TrimSpace(p), "()$`")
 		if len(p) < 4 || strings.ContainsAny(p, " \t") {
@@ -530,7 +544,7 @@ func (ix *Index) Search(phrases []string) []Hit {
 	if len(r) == 0 {
 		return nil
 	}
-	top := r[0].Score
+	top = r[0].Score
 	out := map[int]float64{}
 	for _, h := range r {
 		out[h.I] = h.Score / top
@@ -575,6 +589,24 @@ func (ix *Index) Search(phrases []string) []Hit {
 		r[i].Why = why[r[i].I]
 	}
 	return r
+}
+
+// side matches folders with code that shows, measures or keeps alive other code.
+var side = regexp.MustCompile(`(?i)(?:^|/)(?:_?examples?|samples?|demos?|bench(?:marks?)?|fixtures?|testdata|compat|legacy|deprecated|third[_-]party)/|\.d\.ts$`)
+
+// inName is the share of the search words that the file name or its folder
+// holds. A common beginning counts: depend stands for dependencies.
+func inName(p string, q []string) float64 {
+	have := text.Split(baseName(p) + " " + path.Base(path.Dir(p)))
+	n := 0.
+	for _, w := range q {
+		if slices.ContainsFunc(have, func(h string) bool {
+			return h == w || len(h) > 2 && len(w) > 2 && (strings.HasPrefix(h, w) || strings.HasPrefix(w, h))
+		}) {
+			n++
+		}
+	}
+	return n / float64(len(q))
 }
 
 // Lookup finds an indexed file by its path or by a unique ending of it. Models copy
