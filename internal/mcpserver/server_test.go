@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,6 +183,58 @@ func TestBrokenLines(t *testing.T) {
 	client.Close()
 	if err := <-done; err != nil {
 		t.Error(err)
+	}
+}
+
+// A test in a terminal sends its lines and closes stdin at once. It must get
+// every answer, and a call that the client gave up must not hold up the end.
+func TestAnswersBeforeTheEnd(t *testing.T) {
+	const hello = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+	const ready = "\n" + `{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n"
+	const outline = `{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"outline","arguments":{"file":"server.go"}}}`
+	for name, c := range map[string]struct {
+		in   string
+		want []string
+	}{
+		"start":     {hello, []string{`"id":1,`}},
+		"call":      {hello + ready + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n" + outline + "\n", []string{`"id":1,`, `"id":2,`, `"id":"b",`}},
+		"cancelled": {hello + ready + outline + "\n" + `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"b"}}`, []string{`"id":1,`}},
+		"unknown":   {hello + ready + `{"jsonrpc":"2.0","id":3,"method":"no/such"}`, []string{`"id":1,`, `"id":3,`}},
+		"nothing":   {"", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in, client, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, out, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stdin, stdout := os.Stdin, os.Stdout
+			defer func() { os.Stdin, os.Stdout = stdin, stdout }()
+			os.Stdin, os.Stdout = in, out
+			fmt.Fprint(client, c.in)
+			client.Close()
+			done := make(chan error, 1)
+			go func() { done <- Serve(context.Background(), ".", "test"); out.Close() }()
+			all := make(chan string, 1)
+			go func() { b, _ := io.ReadAll(server); all <- string(b) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(lastAnswers / 2):
+				t.Fatal("the server does not end")
+			}
+			got := <-all
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("no answer with %s in %q", w, got)
+				}
+			}
+		})
 	}
 }
 

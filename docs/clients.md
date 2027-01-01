@@ -86,7 +86,16 @@ old path in `.mcp.json`.
 
 1. Run `repokin doctor` in the project. It reads the files of the table above in this project, but not
    the settings of your user account and not those of Cline.
-2. Ask the agent which tools it has. If `find_context` is missing, the server did not start: run the
-   command of the entry in a terminal. It should wait for input without printing anything.
+2. Ask the agent which tools it has. If `find_context` is missing, look at the chat first. In VS Code
+   choose Agent: Ask has a fixed list of tools without any MCP server. An agent of your own with a
+   `tools` list needs `'context/*'` in it. Trust the folder, and open a new chat after each change.
+   Then test the server in the project, with the path from the entry:
+
+   ```sh
+   echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' | repokin mcp
+   ```
+
+   It prints one line with `"result"` and ends. If it does, the server works and the editor does not use it.
+   Older versions of repokin print nothing here, although they work in an editor: update first.
 3. If the tool is there but not used, check that the section is near the top of `AGENTS.md`, and that no
    other instruction file tells the model to search with grep first.

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -279,9 +280,93 @@ func answer(s string, isErr bool) *mcp.CallToolResult {
 	return r
 }
 
-// Serve runs the server until the client closes stdin.
+// Serve runs the server until the client closes stdin and has all its answers.
 func Serve(ctx context.Context, dir, version string) error {
-	return New(dir, version).Run(ctx, &mcp.IOTransport{Reader: &lines{r: bufio.NewReader(os.Stdin)}, Writer: os.Stdout, MaxLineLength: -1})
+	o := &owed{ids: map[jsonrpc.ID]bool{}, none: make(chan struct{}, 1), closed: make(chan struct{})}
+	return New(dir, version).Run(ctx, &mcp.IOTransport{Reader: &lines{r: bufio.NewReader(os.Stdin), owed: o}, Writer: &answers{os.Stdout, o}, MaxLineLength: -1})
+}
+
+// lastAnswers is the longest time that the server works on after stdin is closed.
+const lastAnswers = 30 * time.Second
+
+// owed holds the requests without an answer. The SDK drops them when stdin ends,
+// so a test such as "echo ... | repokin mcp" would print nothing and look broken.
+type owed struct {
+	mu     sync.Mutex
+	ids    map[jsonrpc.ID]bool
+	none   chan struct{} // gets a value when the last answer is out
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (o *owed) read(m jsonrpc.Message) {
+	r, ok := m.(*jsonrpc.Request)
+	if !ok {
+		return
+	}
+	if r.IsCall() {
+		o.mu.Lock()
+		o.ids[r.ID] = true
+		o.mu.Unlock()
+	} else if r.Method == "notifications/cancelled" { // gets no answer
+		var c struct {
+			ID any `json:"requestId"`
+		}
+		if json.Unmarshal(r.Params, &c) == nil {
+			if id, err := jsonrpc.MakeID(c.ID); err == nil {
+				o.drop(id)
+			}
+		}
+	}
+}
+
+func (o *owed) drop(id jsonrpc.ID) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.ids, id)
+	if len(o.ids) == 0 {
+		select {
+		case o.none <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// wait returns when nothing is owed any more.
+func (o *owed) wait() {
+	end := time.After(lastAnswers)
+	for {
+		o.mu.Lock()
+		n := len(o.ids)
+		o.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		select {
+		case <-o.none:
+		case <-o.closed:
+			return
+		case <-end:
+			return
+		}
+	}
+}
+
+// answers writes to the client and notes what has been answered.
+type answers struct {
+	io.WriteCloser
+	owed *owed
+}
+
+// Write implements io.Writer. The SDK writes one message at a time.
+func (a *answers) Write(p []byte) (int, error) {
+	n, err := a.WriteCloser.Write(p)
+	if m, bad := jsonrpc.DecodeMessage(bytes.TrimSpace(p)); bad == nil {
+		if r, ok := m.(*jsonrpc.Response); ok {
+			a.owed.drop(r.ID)
+		}
+	}
+	return n, err
 }
 
 // lines hands on the lines that hold a message. The SDK ends the session at the
@@ -289,6 +374,7 @@ func Serve(ctx context.Context, dir, version string) error {
 type lines struct {
 	r    *bufio.Reader
 	left []byte
+	owed *owed
 }
 
 // Read implements io.Reader.
@@ -301,13 +387,15 @@ func (l *lines) Read(p []byte) (int, error) {
 			all = []json.RawMessage{b}
 		}
 		for _, m := range all {
-			if _, err := jsonrpc.DecodeMessage(m); err == nil && json.Valid(m) {
+			if msg, err := jsonrpc.DecodeMessage(m); err == nil && json.Valid(m) {
+				l.owed.read(msg)
 				l.left = append(append(l.left, m...), '\n')
 			} else if len(m) > 0 {
 				fmt.Fprintln(os.Stderr, "repokin: left out a line that is no MCP message")
 			}
 		}
 		if err != nil && len(l.left) == 0 {
+			l.owed.wait()
 			return 0, err
 		}
 	}
@@ -317,4 +405,7 @@ func (l *lines) Read(p []byte) (int, error) {
 }
 
 // Close implements io.Closer.
-func (l *lines) Close() error { return os.Stdin.Close() }
+func (l *lines) Close() error {
+	l.owed.once.Do(func() { close(l.owed.closed) })
+	return os.Stdin.Close()
+}
