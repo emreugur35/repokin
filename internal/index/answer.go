@@ -74,7 +74,8 @@ func (ix *Index) find(keywords []string, tokens int) string {
 	}
 	hits := ix.Search(keywords)
 	docs := best(ix.docs.score(q))
-	if len(hits) == 0 && len(docs) == 0 {
+	confs := ix.searchConf(keywords, q)
+	if len(hits) == 0 && len(docs) == 0 && len(confs) == 0 {
 		return "Nothing found for these keywords. Try synonyms in the language of the code, or use grep." + ix.gapNote(true)
 	}
 	foot := "This is a starting list and may be incomplete. Open the listed ranges first; grep only for what is missing."
@@ -125,6 +126,9 @@ func (ix *Index) find(keywords []string, tokens int) string {
 			}
 		}
 	}
+	for _, h := range confs {
+		p.line(ix.confLine(h))
+	}
 	for main, h := range list {
 		f := ix.G.Files[h.I]
 		s := f.Path
@@ -157,7 +161,14 @@ func (ix *Index) find(keywords []string, tokens int) string {
 		}
 		shown := map[int][]part{}
 		done, listed := ix.mentions(p, keywords, q, rank, shown)
-		if ix.excerpts(p, bestDoc, list, t, shown, listed) {
+		whole := wholeTokens
+		if listed {
+			whole = shortTokens
+		}
+		if ix.quoteConf(p, confs, t.best) {
+			whole, foot = confDoc, footCode
+		}
+		if ix.excerpts(p, bestDoc, list, t, shown, whole) {
 			foot = footCode
 		}
 		if len(done) > 0 {
@@ -179,6 +190,7 @@ func (ix *Index) Gap(docs bool) string {
 	add(ix.Truncated, "code files (tests first, then the deepest folders)")
 	if docs {
 		add(ix.TruncatedDocs, "documents in the deepest folders")
+		add(ix.TruncatedConf, "config files in the deepest folders")
 	}
 	var large []string
 	for _, p := range ix.list.Large {
@@ -372,6 +384,10 @@ func (ix *Index) Outline(file string, tokens int) (string, error) {
 		}
 		return p.b.String(), nil
 	}
+	if f.Lang == "conf" {
+		ix.outlineConf(p, f)
+		return p.b.String(), nil
+	}
 	left := 0
 	for _, r := range f.Routes {
 		if !p.line(fmt.Sprintf("  %s %s %s", r.Verb, r.URI, short(r.Class+r.Page+r.View))) {
@@ -420,6 +436,9 @@ func (ix *Index) Related(file, symbol string, tokens int) (string, error) {
 	}
 	a, ok := ix.G.ByPath[f.Path]
 	if !ok {
+		if f.Lang == "conf" {
+			return "", fmt.Errorf("%s is a config file; related works on code files, outline lists its parts", f.Path)
+		}
 		return "", fmt.Errorf("%s is a document; related works on code files, outline lists its sections", f.Path)
 	}
 	symbol = strings.TrimSpace(symbol)
@@ -570,9 +589,12 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 	}
 	docs := ""
 	if len(text.Split(symbol)) > 1 { // documents use a plain word in its ordinary sense
-		if docs = ix.inDocs(symbol, false); docs != "" {
+		if docs = ix.places(symbol, ix.docFiles, false); docs != "" {
 			docs = text.Mask("documents: "+docs) + "\n"
 		}
+	}
+	if s := ix.places(symbol, ix.confFiles, false); s != "" {
+		docs += text.Mask("config files: "+s) + "\n"
 	}
 	p.left -= text.Tokens(docs + head + same + foot)
 	if p.print(code, tests) {

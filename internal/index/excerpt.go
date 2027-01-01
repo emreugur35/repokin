@@ -27,17 +27,13 @@ const (
 
 // excerpts adds the text of the best matches: the document about the topic first,
 // then the parts of code that fit best. It reports whether anything was added.
-// Parts in shown are left out; behind a list of lines the document is kept short.
-func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, t *topic, shown map[int][]part, listed bool) bool {
+// Parts in shown are left out; a document up to the size whole is shown in full.
+func (ix *Index) excerpts(p *page, doc *x.File, list []Hit, t *topic, shown map[int][]part, whole int) bool {
 	any := false
 	if doc != nil {
 		if lines := ix.source(doc.Path); lines != nil && !ix.explains(doc) {
 			any = ix.passage(p, doc, lines, t.words)
 		} else if lines != nil {
-			whole := wholeTokens
-			if listed {
-				whole = shortTokens
-			}
 			any = ix.document(p, doc, lines, t.words, whole)
 		}
 	}
@@ -288,11 +284,14 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 }
 
 // maskFor hides credentials in line i without hiding ordinary expressions in program
-// code. Shell scripts and documents write values without quotes, so more is hidden there.
+// code. Shell scripts, documents and settings write values without quotes, so more is hidden there.
 func maskFor(lang string, lines []string, i int) string {
 	mask, most, line := text.MaskCode, 12*lineChars, lines[i]
-	if lang == "doc" || lang == "shell" {
+	switch lang {
+	case "doc", "shell":
 		mask, most = text.Mask, 6*wholeTokens
+	case "conf":
+		mask = text.MaskConf
 	}
 	if len(line) > most { // nobody sees the rest, and a bundle of 400 kB in one line takes a second
 		line = strings.ToValidUTF8(line[:most], "")

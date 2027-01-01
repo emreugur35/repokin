@@ -105,7 +105,10 @@ func Lang(p string) string {
 	if len(ext) == 2 && ext[1] >= '1' && ext[1] <= '8' && strings.Count(path.Base(p), ".") == 1 {
 		return "doc" // a manual page such as tar.1, but not app.log.1
 	}
-	return langs[ext]
+	if l := langs[ext]; l != "" {
+		return l
+	}
+	return confLang(p)
 }
 
 // IsTest reports whether a path is a test by the usual naming conventions.
@@ -153,6 +156,9 @@ var marker = regexp.MustCompile(`(?m)^(?:<{7}|={7}|>{7}|\|{7})(?:[ \r].*)?$`)
 
 func parse(p, src string) *File {
 	f := plain(p, src)
+	if f.Lang == "script" {
+		f.Lang = scriptLang(src)
+	}
 	if strings.Contains(src, "\n<<<<<<< ") {
 		src = marker.ReplaceAllStringFunc(src, func(l string) string { return strings.Repeat(" ", len(l)) })
 	}
@@ -169,7 +175,8 @@ func parse(p, src string) *File {
 		parseGo(f, src)
 	case "py":
 		parsePython(f, src)
-	case "":
+	case "", "conf":
+		return f
 	default:
 		parseOther(f, src)
 	}
@@ -304,7 +311,7 @@ func parseDoc(f *File, src string) {
 			if m := mdHead.FindStringSubmatch(l); m != nil {
 				h, top = strings.Trim(strings.TrimSpace(m[2]), "#` "), len(m[1]) == 1
 			}
-		case ".rst":
+		case ".rst", ".txt":
 			h, top = underlined(lines, i), true
 		default:
 			h = manual(lines, i)
@@ -358,7 +365,7 @@ func mdPaths(s string, do func(string)) {
 // underlined returns the heading on a line that has a row of === or --- below it.
 func underlined(lines []string, i int) string {
 	t := strings.TrimSpace(lines[i])
-	if t == "" || i+1 == len(lines) || strings.Trim(t, "=-~^\"'*+#`:. ") == "" {
+	if t == "" || lines[i][0] == ' ' || i+1 == len(lines) || strings.Trim(t, "=-~^\"'*+#`:. ") == "" {
 		return ""
 	}
 	if u := strings.TrimSpace(lines[i+1]); len(u) >= 3 && len(u) >= len([]rune(t)) && strings.Trim(u, u[:1]) == "" && strings.Contains("=-~^\"'*+#", u[:1]) {

@@ -95,14 +95,17 @@ type Index struct {
 	place   map[string]int // order in which files are kept, only for a repository that is too large
 	built   bool
 	texts   texts
+	chosen  chosen
 
-	G        *graph.Graph
-	name     *bm25 // path and symbol names
-	full     *bm25 // the same plus file content
-	docs     *bm25
-	docFiles []*x.File
+	G         *graph.Graph
+	name      *bm25 // path and symbol names
+	full      *bm25 // the same plus file content
+	docs      *bm25
+	docFiles  []*x.File
+	conf      *bm25 // settings, build files and translations
+	confFiles []*x.File
 	// Files left out because the repository is too large.
-	Truncated, TruncatedDocs int
+	Truncated, TruncatedDocs, TruncatedConf int
 }
 
 // Open prepares an index for the repository or folder that contains dir.
@@ -116,6 +119,9 @@ func Open(dir string) (*Index, error) {
 
 // Documents is the number of indexed documents.
 func (ix *Index) Documents() int { return len(ix.docFiles) }
+
+// Settings is the number of indexed config files.
+func (ix *Index) Settings() int { return len(ix.confFiles) }
 
 // Refresh brings the index in line with the work tree. Only files whose size or
 // modification time changed are read again. It reports how many were.
@@ -248,18 +254,27 @@ func parse(r *scan.Reader, f scan.File) cached {
 	if err != nil || src == "" && f.Size > 0 {
 		return cached{File: f}
 	}
+	if x.Lang(f.Path) == "conf" && x.Data(f.Path, src) {
+		return cached{File: f}
+	}
 	doc := x.Parse(f.Path, src)
+	if doc.Lang == "" { // a program without an extension that does not tell its language
+		return cached{File: f}
+	}
 	return cached{f, doc, weigh(doc)}
 }
 
 // limit keeps code before tests, and then the files closest to the top, when a
 // repository is too large.
 func (ix *Index) limit(all []scan.File) []scan.File {
-	var code, docs []scan.File
+	var code, docs, conf []scan.File
 	for _, f := range all {
-		if x.Lang(f.Path) == "doc" {
+		switch x.Lang(f.Path) {
+		case "doc":
 			docs = append(docs, f)
-		} else {
+		case "conf":
+			conf = append(conf, f)
+		default:
 			code = append(code, f)
 		}
 	}
@@ -283,7 +298,8 @@ func (ix *Index) limit(all []scan.File) []scan.File {
 	}
 	code, ix.Truncated = cut(code, MaxFiles)
 	docs, ix.TruncatedDocs = cut(docs, MaxDocs)
-	return append(code, docs...)
+	conf, ix.TruncatedConf = cut(ix.settings(conf), MaxConf)
+	return slices.Concat(code, docs, conf)
 }
 
 var dullDir = map[string]bool{"app": true, "resource": true, "js": true, "http": true, "src": true, "internal": true, "lib": true}
@@ -295,13 +311,15 @@ func (ix *Index) build() {
 	}
 	sort.Strings(paths) // same input, same answer
 	var code []*x.File
-	var names, titles []weights
-	ix.docFiles = nil
+	var names, titles, settings []weights
+	ix.docFiles, ix.confFiles = nil, nil
 	for _, p := range paths {
 		if c := ix.files[p]; c.doc == nil {
 			continue
 		} else if c.doc.Lang == "doc" {
 			ix.docFiles, titles = append(ix.docFiles, c.doc), append(titles, c.weights)
+		} else if c.doc.Lang == "conf" {
+			ix.confFiles, settings = append(ix.confFiles, c.doc), append(settings, c.weights)
 		} else {
 			code, names = append(code, c.doc), append(names, c.weights)
 		}
@@ -311,7 +329,8 @@ func (ix *Index) build() {
 		changes[i] = c.Files
 	}
 	ix.G = graph.Build(code, ix.env, changes)
-	ix.name, ix.full, ix.docs = newBM25(names, false), newBM25(names, true), newBM25(titles, true)
+	ix.name, ix.full = newBM25(names, false), newBM25(names, true)
+	ix.docs, ix.conf = newBM25(titles, true), newBM25(settings, true)
 }
 
 func baseName(p string) string {
@@ -376,13 +395,17 @@ func newBM25(files []weights, content bool) *bm25 {
 // weigh prepares a file for the ranking.
 func weigh(f *x.File) weights {
 	v := map[string]float64{}
-	words(v, baseName(f.Path), 4)
+	if f.Lang == "conf" {
+		words(v, f.Path, 3)
+	} else {
+		words(v, baseName(f.Path), 4)
+	}
 	if f.Lang == "doc" {
 		words(v, f.Role, 4)
 		for _, h := range f.Headings {
 			words(v, h.Text, 1)
 		}
-	} else {
+	} else if f.Lang != "conf" {
 		text.EachWord(path.Dir(f.Path), func(w string) {
 			if !dullDir[w] {
 				v[w] += 2
@@ -506,7 +529,7 @@ func order(l []Hit) []Hit {
 // step along the links of the best ten.
 func (ix *Index) Search(phrases []string) []Hit {
 	q := text.Query(phrases)
-	for _, b := range [...]*bm25{ix.name, ix.full, ix.docs} {
+	for _, b := range [...]*bm25{ix.name, ix.full, ix.docs, ix.conf} {
 		clear(b.post)
 	}
 	s := ix.name.score(q)

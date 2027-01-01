@@ -293,7 +293,7 @@ func comment(lang, l string) bool {
 	l = strings.TrimSpace(l)
 	if strings.HasPrefix(l, "#") {
 		switch lang {
-		case "php", "blade", "py", "ruby", "rust", "shell", "elixir", "graphql":
+		case "php", "blade", "py", "ruby", "rust", "shell", "elixir", "graphql", "conf":
 			return true
 		}
 		return false // #define, #region, a private field
@@ -458,10 +458,10 @@ func numbersOf(l []mention) string {
 	return strings.Join(s, ",")
 }
 
-// inDocs lists documents that name the word, with line numbers.
-func (ix *Index) inDocs(word string, fold bool) string {
+// places lists the documents or config files that name the word, with line numbers.
+func (ix *Index) places(word string, files []*x.File, fold bool) string {
 	var s []string
-	for k, f := range ix.lookup(ix.spelled(word, ix.docFiles), func(_ *x.File, l []string) []int { return wholeWord(l, word, fold) }) {
+	for k, f := range ix.lookup(ix.spelled(word, files), func(_ *x.File, l []string) []int { return wholeWord(l, word, fold) }) {
 		if k == 4 {
 			s = append(s, "and more")
 			break
@@ -528,7 +528,7 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 		}
 	}
 	code, tests := split(ix.lookup(files, func(_ *x.File, l []string) []int { return wholeWord(l, word, fold) }), rank)
-	docs := ix.inDocs(word, fold)
+	docs, conf := ix.places(word, ix.docFiles, fold), ix.places(word, ix.confFiles, fold)
 	if len(code) == 0 || len(code) > mentionFiles {
 		return false, false
 	}
@@ -537,9 +537,12 @@ func (ix *Index) wordBlock(p *page, word string, rank map[string]int, shown map[
 	if fold {
 		how += ", any case"
 	}
-	foot := fmt.Sprintf("searched: all %d indexed files, %s.", len(ix.G.Files)+len(ix.docFiles), how) + outside()
+	foot := fmt.Sprintf("searched: all %d indexed files, %s.", len(ix.G.Files)+len(ix.docFiles)+len(ix.confFiles), how) + outside()
 	if docs != "" {
 		docs = "documents: " + docs
+	}
+	if conf != "" {
+		docs = strings.TrimPrefix(docs+"\nconfig files: "+conf, "\n")
 	}
 	lists := &page{left: p.left / 2}
 	if shown != nil {

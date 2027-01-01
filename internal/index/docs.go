@@ -67,7 +67,7 @@ func (ix *Index) documents(p *page, docs, hits []Hit, q []string) *x.File {
 // known leaves out the words that are nowhere in the project. A question about
 // something new holds such words, and they say nothing against a document.
 func (ix *Index) known(q []string) []string {
-	return slices.DeleteFunc(slices.Clone(q), func(w string) bool { return ix.full.post[w] == nil && ix.docs.post[w] == nil })
+	return slices.DeleteFunc(slices.Clone(q), func(w string) bool { return len(ix.full.with(w)) == 0 && len(ix.docs.with(w)) == 0 })
 }
 
 // explains reports whether a document is about the code and not only about its use.

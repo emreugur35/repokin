@@ -18,7 +18,7 @@ const (
 	longPart    = 60  // lines; of a longer function only its best stretches count
 	stretch     = 30  // lines of a stretch
 	stretchGap  = 8   // a stretch ends before so many lines without a search word
-	block       = 20  // lines; a word is rare when few blocks of this length hold it
+	blockLines  = 20  // lines; a word is rare when few blocks of this length hold it
 	likeWord    = .25 // weight of a word that only begins like a search word
 	inName      = 1.5 // weight of a search word in the name of a part
 	listedParts = 5   // parts of one file in the list
@@ -33,6 +33,7 @@ type part struct {
 	from, to int    // first and last line, counted from 1
 	asked    bool   // the question names it
 	v        float64
+	share    float64 // of the search words that it holds, weighted by how rare they are
 }
 
 // place is a search word on a line.
@@ -56,6 +57,7 @@ type topic struct {
 	words []string
 	rare  []float64 // how rare each word is in the listed files
 	all   float64
+	best  float64 // the largest share of the words that one part holds
 	files map[int]*searched
 }
 
@@ -93,11 +95,11 @@ func (ix *Index) look(list, weak []Hit, q []string, asked map[string]bool) *topi
 		if t.files[list[i].I] = s; i >= strong {
 			continue
 		}
-		blocks += len(s.lines)/block + 1
+		blocks += len(s.lines)/blockLines + 1
 		last := make([]int, len(q))
 		for k, l := range s.places {
 			for _, p := range l {
-				if b := k/block + 1; p.weight == 1 && last[p.word] != b {
+				if b := k/blockLines + 1; p.weight == 1 && last[p.word] != b {
 					last[p.word] = b
 					with[p.word]++
 				}
@@ -109,6 +111,11 @@ func (ix *Index) look(list, weak []Hit, q []string, asked map[string]bool) *topi
 		t.all += t.rare[k]
 	}
 	each(len(all), func(i int) { t.rate(all[i], asked) })
+	for _, s := range all[:strong] {
+		for _, p := range s.parts {
+			t.best = max(t.best, p.share)
+		}
+	}
 	return t
 }
 
@@ -151,15 +158,16 @@ func alike(a, b string) bool {
 
 // score is BM25 for one part, with a bonus for words in its name. It grows with
 // the share of the search words that the part holds, and that stand close together.
-func (t *topic) score(n, name []float64, size int, near float64) float64 {
-	v, has := 0., 0.
+func (t *topic) score(n, name []float64, size int, near float64) (v, share float64) {
+	has := 0.
 	for k, tf := range n {
 		if tf+name[k] > 0 {
 			v += t.rare[k] * (tf*(k1+1)/(tf+k1*(.5+float64(size)/40)) + name[k])
 			has += t.rare[k]
 		}
 	}
-	return v * math.Sqrt(math.Sqrt(has/t.all)) * (1 + near/t.all)
+	share = has / t.all
+	return v * math.Sqrt(math.Sqrt(share)) * (1 + near/t.all), share
 }
 
 // rate collects the parts of a file: functions, stretches of long functions, and
@@ -222,12 +230,12 @@ func (t *topic) rate(s *searched, asked map[string]bool) {
 				n[p.word] += p.weight
 			}
 		}
-		v := t.score(n, name, to-from, near)
+		v, share := t.score(n, name, to-from, near)
 		if y.Kind == "class" || y.Kind == "type" || y.End-y.Start < 2 {
 			v /= 2 // a declaration explains less than the code that uses it
 		}
 		if v > 0 {
-			s.parts = append(s.parts, part{name: y.Name, at: at, from: from + 1, to: to, asked: named, v: v})
+			s.parts = append(s.parts, part{name: y.Name, at: at, from: from + 1, to: to, asked: named, v: v, share: share})
 			best = max(best, v)
 		}
 	}
@@ -307,8 +315,8 @@ func (t *topic) stretches(s *searched, taken []bool, name []float64, from, to, l
 			for _, p := range s.places[j] {
 				n[p.word] += p.weight
 			}
-			if v := t.score(n, name, j-i+5, near); v > best.v {
-				best = part{from: i, to: j, v: v}
+			if v, share := t.score(n, name, j-i+5, near); v > best.v {
+				best = part{from: i, to: j, v: v, share: share}
 			}
 		}
 		all = append(all, best)

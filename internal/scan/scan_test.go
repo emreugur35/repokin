@@ -16,12 +16,15 @@ import (
 func TestWanted(t *testing.T) {
 	for _, p := range []string{".env", ".env.production", "a/.env.local", "config/prod.env", "wp-config.php", "wp-config-old.php", "credentials.json", "secrets.php",
 		"service-account-x.json", "deploy.key", "db/dump.sql", ".aws/config.py", ".npmrc", "vendor/a/b.php", "node_modules/x/i.js", "public/build/a.js", "a.min.js", "logo.png",
-		"lib/order.g.dart", "lib/order.freezed.dart", "api/order_pb2.py", "api/order.pb.h", "api/v1/zz_generated.deepcopy.go"} {
+		"lib/order.g.dart", "lib/order.freezed.dart", "api/order_pb2.py", "api/order.pb.h", "api/v1/zz_generated.deepcopy.go",
+		"api/.env.example.local", "secrets.yml", "backup/orders.sql", "prod.tfvars", "package-lock.json", "web/pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "tests/fixtures/a.yml", "src/__snapshots__/a.json",
+		"baseline.neon", "LICENSE", "src/bin/shop.exe"} {
 		if Wanted(p) {
 			t.Errorf("%s must not be read", p)
 		}
 	}
-	for _, p := range []string{"app/Services/SecretService.php", "config/auth.php", "resources/js/env.ts", "docs/README.md", "main.go"} {
+	for _, p := range []string{"app/Services/SecretService.php", "config/auth.php", "resources/js/env.ts", "docs/README.md", "main.go",
+		".env.example", "api/production.env.sample", "db/migrations/0001_orders.sql", "db/schema.sql", ".github/workflows/ci.yml", "package.json", "Makefile", "docker/Dockerfile", "docs/guide.rst", "bin/shop"} {
 		if !Wanted(p) {
 			t.Errorf("%s should be read", p)
 		}
@@ -310,16 +313,16 @@ func TestSearch(t *testing.T) {
 	searchTime = time.Minute
 	dir := repoWith(t, "a.go")
 	long := strings.Repeat("x", 65<<10)
-	for p, s := range map[string]string{"ignored.yml": "maxRetries: 3", ".gitignore": "*.yml", "new.toml": "a\nb=maxretries", "part.toml": "maxRetriesAll _maxRetries",
-		"word.toml": "émaxRetries maxRetriesé", "data.bin": "\x00 maxRetries", ".env": "maxRetries=1", "vendor/a.toml": "maxRetries", "edge.toml": "maxRetries"} {
+	for p, s := range map[string]string{"ignored.csv": "maxRetries: 3", ".gitignore": "*.csv", "new.tsv": "a\nb=maxretries", "part.tsv": "maxRetriesAll _maxRetries",
+		"word.tsv": "émaxRetries maxRetriesé", "data.bin": "\x00 maxRetries", ".env": "maxRetries=1", "vendor/a.tsv": "maxRetries", "edge.tsv": "maxRetries"} {
 		put(t, dir, p, s)
 	}
 	for i := range 40 { // the word and what stands beside it, around the end of the first piece
-		put(t, dir, fmt.Sprintf("cut/%02d.toml", i), long[:64<<10-30+i]+" maxRetries "+long)
-		put(t, dir, fmt.Sprintf("not/%02d.toml", i), long[:64<<10-30+i]+"émaxRetries maxRetriesé "+long)
+		put(t, dir, fmt.Sprintf("cut/%02d.tsv", i), long[:64<<10-30+i]+" maxRetries "+long)
+		put(t, dir, fmt.Sprintf("not/%02d.tsv", i), long[:64<<10-30+i]+"émaxRetries maxRetriesé "+long)
 	}
-	gitIn(t, dir, "add", "-f", "ignored.yml") // "git grep --untracked" would miss it
-	if err := os.Symlink(filepath.Join(dir, "edge.toml"), filepath.Join(dir, "link.toml")); err != nil && runtime.GOOS != "windows" {
+	gitIn(t, dir, "add", "-f", "ignored.csv") // "git grep --untracked" would miss it
+	if err := os.Symlink(filepath.Join(dir, "edge.tsv"), filepath.Join(dir, "link.tsv")); err != nil && runtime.GOOS != "windows" {
 		t.Fatal(err)
 	}
 	tr := open(t, dir)
@@ -329,7 +332,7 @@ func TestSearch(t *testing.T) {
 	}
 	sort.Strings(l.Loose)
 	search := func(word string, fold bool) string {
-		f, ok := tr.Search(append(l.Loose, "gone.toml"), word, fold)
+		f, ok := tr.Search(append(l.Loose, "gone.tsv"), word, fold)
 		if !ok {
 			t.Errorf("%s: not finished", word)
 		}
@@ -346,13 +349,13 @@ func TestSearch(t *testing.T) {
 	for _, c := range []struct {
 		word, want string
 		fold       bool
-	}{{"maxRetries", "40 [edge.toml ignored.yml]", false}, {"maxRetries", "40 [edge.toml ignored.yml new.toml]", true}, {"nothing", "0 []", false}, {"", "0 []", false}, {long + long, "0 []", false}} {
+	}{{"maxRetries", "40 [edge.tsv ignored.csv]", false}, {"maxRetries", "40 [edge.tsv ignored.csv new.tsv]", true}, {"nothing", "0 []", false}, {"", "0 []", false}, {long + long, "0 []", false}} {
 		if got := search(c.word, c.fold); got != c.want {
 			t.Errorf("%.20q %v: %s, want %s", c.word, c.fold, got, c.want)
 		}
 	}
 	if runtime.GOOS != "windows" && os.Getuid() != 0 { // a search that failed must not look like one that found nothing
-		if err := os.Chmod(filepath.Join(dir, "edge.toml"), 0); err != nil {
+		if err := os.Chmod(filepath.Join(dir, "edge.tsv"), 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := tr.Search(l.Loose, "maxRetries", false); ok {

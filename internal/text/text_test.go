@@ -82,6 +82,24 @@ func TestMoreSecrets(t *testing.T) {
 	}
 }
 
+func TestMaskConf(t *testing.T) {
+	for _, s := range []string{
+		"<password>hunterhunter</password>", `<add key="ApiKey" value="hunter2hunter2" />`, `<string name="maps_key">hunter2hunter2</string>`, "STRIPE_KEY=hunter2hunter2", "  cookie_secret: hunter2hunter2",
+		"DB_PASSWORD=hunterhunter", "export MAIL_TOKEN='hunter2hunter2'", `"apiKey": "hunter2hunter2",`, "spring.datasource.password=hunterhunter", "- REDIS_PASSWORD=hunterhunter",
+	} {
+		if m := MaskConf(s); strings.Contains(m, "hunter") || !strings.Contains(m, "[masked]") {
+			t.Errorf("%q became %q", s, m)
+		}
+	}
+	for _, s := range []string{
+		"  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "key: ${{ runner.os }}-node-${{ hashFiles('x') }}", "cache-key: node-modules", "secrets: inherit", "id-token: write", `"private": "packages/app1"`, "APP_KEY=", "access: public",
+	} {
+		if m := MaskConf(s); m != s {
+			t.Errorf("%q became %q", s, m)
+		}
+	}
+}
+
 func TestVisible(t *testing.T) {
 	tag := string([]rune{0xe0049, 0xe0047, 0x202e, 0x200b, 0x2066, 0xe0157, 0xfe03})
 	if got := Mask("a" + tag + "b\x1b[31m\tç\n"); got != "ab[31m\tç\n" {

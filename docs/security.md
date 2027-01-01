@@ -6,9 +6,11 @@ what can be in them.
 
 ## What it reads
 
-- Files that git tracks, and new files that git does not ignore. Only known code and document types.
+- Files that git tracks, and new files that git does not ignore. Only known code, document and
+  config types.
 - Never files that hold credentials by their name: `.env*`, keys and certificates, `.npmrc`, `.netrc`,
-  `wp-config*`, `credentials.json` and similar, database files and SQL dumps.
+  `wp-config*`, `credentials.json` and similar, database files and SQL dumps. Read are `.env.example`
+  and its relatives, and SQL files that only describe tables.
 - Never outside of the project folder. Symbolic links are not followed.
 - Never your home folder as a whole, also when it is a git repository.
 - Never another folder that the git settings of the project point to.
@@ -23,8 +25,9 @@ or `CLAUDE.md` in the project. A link that leads out of the project is not follo
 
 Every text that leaves the program is masked: private keys, tokens in known formats, hashes of passwords,
 long random words, passwords in addresses and commands, and values that stand next to names such as
-`password`, `secret`, `token` or `access_key`, also on the line below. A file with a private key can be
-listed but is never quoted. Invisible characters, which can carry hidden instructions, are removed.
+`password`, `secret`, `token` or `access_key`, also on the line below, and in config files also without
+quotes and in XML. Kubernetes manifests of the kind `Secret` are not indexed. A file with a private key
+can be listed but is never quoted. Invisible characters, which can carry hidden instructions, are removed.
 
 **Masking catches most secrets, not all.** A password in a sentence, or a key under a harmless name, goes
 through. Do not rely on it for a repository that holds real credentials. Remove those and change them.

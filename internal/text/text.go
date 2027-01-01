@@ -498,3 +498,28 @@ var (
 	part = regexp.MustCompile(`[\w\-]{16,}`)            // of base64, or of a path
 	name = regexp.MustCompile(`^(?:[tT]est|[bB]ase64)`) // in which digits are usual
 )
+
+var (
+	// A name that holds a secret and a value without quotes, as in .env.example or a compose file.
+	setting = regexp.MustCompile(`(?im)^([^\w\n]*(?:export\s+)?[\w.\-]*(?:pass|pwd|secret|token|credential|salt|dsn|(?:api|private|access|auth|app|account|encryption|signing|master|license|storage)[_.\-]?key|(?-i:[A-Z0-9]_KEY))[\w.\-]*["']?\s*[:=]\s*["']?)([^\s"'${}<>%]{8,})`)
+	// The same as an XML element or as two attributes.
+	element   = regexp.MustCompile(`(?i)(<[\w.:\-]*(?:password|passphrase|secret|token|key)(?:\s[^<>]*)?>\s*)([^<>${}\s]{6,})`)
+	attribute = regexp.MustCompile(`(?i)((?:key|name)="[\w.:\-]*(?:password|pwd|secret|token|key)"(?:\s+(?:\w+="[^"]*"\s+)*value="|>))([^"<${}]{6,})`)
+	pass      = regexp.MustCompile(`(?i)pass(?:word|phrase)`)
+)
+
+// MaskConf is Mask for settings, which give values in more ways than documents.
+func MaskConf(s string) string {
+	s = Mask(s)
+	s = element.ReplaceAllStringFunc(s, func(m string) string { return keepWords(element, m) })
+	s = attribute.ReplaceAllStringFunc(s, func(m string) string { return keepWords(attribute, m) })
+	return setting.ReplaceAllStringFunc(s, func(m string) string { return keepWords(setting, m) })
+}
+
+// keepWords hides the value of a match unless it is made of plain words, as in "cache-key: modules".
+func keepWords(r *regexp.Regexp, m string) string {
+	if g := r.FindStringSubmatch(m); strings.ContainsAny(g[2], "0123456789") || pass.MatchString(g[1]) {
+		return g[1] + "[masked]"
+	}
+	return m
+}

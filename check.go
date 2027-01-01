@@ -51,7 +51,7 @@ func check(ix *index.Index, verbose bool) error {
 	}
 	sort.Strings(ls)
 	fmt.Printf("%s\n", ix.Root)
-	fmt.Printf("code files   %d, documents %d\n", len(g.Files), ix.Documents())
+	fmt.Printf("code files   %d, documents %d, config files %d\n", len(g.Files), ix.Documents(), ix.Settings())
 	fmt.Printf("symbols      %d\nlinks        %d\n", syms, links)
 	fmt.Printf("files with links  %s\n", strings.Join(ls, ", "))
 	if g.Internal > 0 {

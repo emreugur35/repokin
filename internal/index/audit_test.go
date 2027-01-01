@@ -151,7 +151,7 @@ func TestUsageNamesEveryPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wants(t, s, "3 lines in 3 code files", "2 [pay] return apply_discount(x,  2)", "4 [not shown, the file holds a private key]", "Also in files that are not indexed: rules.yaml, src/orders.generated.py.")
+	wants(t, s, "3 lines in 3 code files", "2 [pay] return apply_discount(x,  2)", "4 [not shown, the file holds a private key]", "config files: rules.yaml:1\n", "Also in files that are not indexed: src/orders.generated.py.")
 	if strings.Contains(s, "MII") {
 		t.Errorf("%s", s)
 	}

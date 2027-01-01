@@ -58,22 +58,23 @@ type Tree struct {
 type kind byte
 
 const (
-	other kind = iota + 1
+	other kind = 1 << iota
 	wanted
-	defines // the project file of a language, such as go.mod
+	defines // the project file of a language, such as go.mod or package.json
 	loose   // not indexed, but an answer may say that it holds a word
 )
 
 func kindOf(p string) kind {
-	switch {
-	case project(p):
-		return defines
-	case Wanted(p):
-		return wanted
-	case visible(p) && !Secret(p) && !skipDir.MatchString(p) && !bundle.MatchString(path.Base(p)):
-		return loose
+	k := other
+	if project(p) {
+		k |= defines
 	}
-	return other
+	if Wanted(p) {
+		k |= wanted
+	} else if visible(p) && !Secret(p) && !skipDir.MatchString(p) && !bundle.MatchString(path.Base(p)) {
+		k |= loose
+	}
+	return k
 }
 
 // Open finds the repository that contains dir. A folder outside of any
@@ -372,10 +373,9 @@ func (t *Tree) list() (Listing, error) {
 		if k == 0 {
 			k = kindOf(p)
 		}
-		switch kinds[p] = k; k {
-		case wanted, defines:
+		if kinds[p] = k; k&(wanted|defines) != 0 {
 			keep = append(keep, p)
-		case loose:
+		} else if k&loose != 0 {
 			l.Loose = append(l.Loose, p)
 		}
 	}
@@ -399,13 +399,20 @@ func (t *Tree) list() (Listing, error) {
 		switch {
 		case f.Path == "":
 		case f.Size > MaxSize:
-			if kinds[f.Path] == wanted {
+			if kinds[f.Path]&wanted == 0 {
+				continue
+			} else if extract.Lang(f.Path) == "conf" { // settings of that size are data
+				l.Loose = append(l.Loose, f.Path)
+			} else {
 				l.Large = append(l.Large, f.Path)
 			}
-		case kinds[f.Path] == defines:
-			l.Project = append(l.Project, f)
 		default:
-			l.Files = append(l.Files, f)
+			if kinds[f.Path]&defines != 0 {
+				l.Project = append(l.Project, f)
+			}
+			if kinds[f.Path]&wanted != 0 {
+				l.Files = append(l.Files, f)
+			}
 		}
 	}
 	return l, nil
@@ -463,8 +470,14 @@ var skipDir = regexp.MustCompile(`(?:^|/)(?:vendor|node_modules|bower_components
 var bundle = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|^_ide_helper|^CHANGELOG`)
 var skipName = regexp.MustCompile(`(?i)\.min\.|\.bundle\.|\.generated\.|\.pb\.(?:go|gw\.go|cc|h)$|_pb2(?:_grpc)?\.pyi?$|\.(?:g|freezed|gr|mocks)\.dart$|^zz_generated\.|^_ide_helper|^CHANGELOG`)
 
+// skipConf matches settings that no person wrote, or that are data of a test.
+var skipConf = regexp.MustCompile(`(?i)(?:^|/)(?:fixtures?|testdata|__snapshots__|snapshots|__mocks__|mocks|cassettes|golden|sboms?|\.idea|ISSUE_TEMPLATE|[^/]+\.(?:xcodeproj|xcworkspace|xcassets|docset)|res/(?:drawable|mipmap|anim|font)[^/]*)/|(?:^|[^/]*[.\-_])lock\.(?:json|ya?ml|toml)$|(?:^|/)(?:npm-shrinkwrap\.json|\d+_snapshot\.json|key-[0-9a-f\-]{36}\.xml|google-services\.json|[^/]*\.Shipped\.txt|generated[^/]*)$|baseline[^/]*\.(?:neon|xml|ya?ml)$|\.tfvars$`)
+
 // secretName matches files that hold credentials by convention. They are never opened.
 var secretName = regexp.MustCompile(`(?i)^\.env|\.env(?:\.|$)|^wp-config|^\.?(?:npmrc|netrc|htpasswd|pgpass|pypirc)$|^auth\.json$|\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|sql|sqlite|sqlite3|db|dump|bak)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^(?:credentials?|secrets?|service[-_]?account[\w\-]*)\.(?:json|ya?ml|toml|ini|txt|md|php|py|js|ts)$`)
+
+// schema matches SQL that describes tables. Other SQL files are often dumps.
+var schema = regexp.MustCompile(`(?i)(?:^|/)(?:migrations?|schemas?|ddl)/(?:.*/)?[^/]+\.sql$|(?:^|[/_.\-])(?:schema|structure|tables|ddl)\.sql$`)
 
 // Secret reports whether the file name suggests credentials.
 func Secret(p string) bool {
@@ -473,7 +486,7 @@ func Secret(p string) bool {
 			return true
 		}
 	}
-	return secretName.MatchString(path.Base(p))
+	return secretName.MatchString(path.Base(p)) && !extract.EnvSample(p) && !schema.MatchString(p)
 }
 
 // Wanted reports whether a path is code or documentation worth reading.
@@ -482,12 +495,13 @@ func Wanted(p string) bool {
 		return false
 	}
 	switch strings.ToLower(path.Ext(p)) {
-	case "":
-		return false
 	case ".html": // elsewhere these are exports and reports
 		if !strings.HasSuffix(p, ".component.html") && !tplDir.MatchString(p) {
 			return false
 		}
+	}
+	if l := extract.Lang(p); (l == "conf" || l == "script") && (skipConf.MatchString(p) || extract.IsTest(p)) {
+		return false
 	}
 	return extract.Lang(p) != "" && !skipDir.MatchString(p) && !skipName.MatchString(path.Base(p)) && !Secret(p)
 }
