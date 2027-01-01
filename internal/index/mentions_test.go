@@ -2,6 +2,8 @@ package index
 
 import (
 	"fmt"
+	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -289,4 +291,22 @@ func TestManyOwnValues(t *testing.T) {
 		files[fmt.Sprintf("b%d.py", i)] = fmt.Sprintf("RETRY_STEP_SIZE = %d\n", 20+i)
 	}
 	wants(t, find(t, project(t, files), "retry step", "7"), "RETRY_STEP_SIZE is set in a.py:1. The same name is defined separately in b0.py:1, b1.py:1, b2.py:1 and 2 more")
+}
+
+// TestWholeWordAnyCase compares wholeWord with a plain version that turns every line into lower case.
+func TestWholeWordAnyCase(t *testing.T) {
+	pieces := []string{"error", "Error", "ERROR", "errorCode", "a-a", "\u212Ailo", "kilo", "İlk", "ilk", "ş", "Ş", "_", ".", "\xff", " ", " ", " ", "1"}
+	r := rand.New(rand.NewSource(1))
+	for range 20000 {
+		var b strings.Builder
+		for range r.Intn(12) {
+			b.WriteString(pieces[r.Intn(len(pieces))])
+		}
+		for _, w := range []string{"error", "errorcode", "a-a", "kilo", "ilk", "ş", "1", "Ş"} {
+			lines := []string{b.String()}
+			if got, want := wholeWord(lines, w, true), wholeWord([]string{strings.ToLower(lines[0])}, strings.ToLower(w), false); !reflect.DeepEqual(got, want) {
+				t.Fatalf("%q in %q: got %v, want %v", w, lines[0], got, want)
+			}
+		}
+	}
 }

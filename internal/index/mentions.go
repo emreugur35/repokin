@@ -238,14 +238,14 @@ func (ix *Index) lookup(files []*x.File, match func(f *x.File, lines []string) [
 			defer wg.Done()
 			for i := w; i < len(files); i += n {
 				lines := ix.lines(files[i].Path)
-				secret := keyFile(lines)
 				out[i].file = files[i]
 				at := match(files[i], lines)
-				if len(at) > 0 {
-					in := importLines(lines)
-					if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return in[k] && !strings.ContainsAny(lines[k], "=;(") || imports(lines[k]) }); len(used) > 0 {
-						at = used // the import says nothing that the use does not say
-					}
+				if len(at) == 0 {
+					continue
+				}
+				secret, in := keyFile(lines), importLines(lines)
+				if used := slices.DeleteFunc(slices.Clone(at), func(k int) bool { return in[k] && !strings.ContainsAny(lines[k], "=;(") || imports(lines[k]) }); len(used) > 0 {
+					at = used // the import says nothing that the use does not say
 				}
 				for _, k := range at {
 					s := "[not shown, the file holds a private key]"
@@ -327,6 +327,9 @@ func wholeWord(lines []string, word string, fold bool) []int {
 	}
 	for i, l := range lines {
 		if fold {
+			if !mayHold(l, word) {
+				continue
+			}
 			l = strings.ToLower(l)
 		}
 		for from := 0; ; {
@@ -343,6 +346,22 @@ func wholeWord(lines []string, word string, fold bool) []int {
 		}
 	}
 	return out
+}
+
+// mayHold reports whether a line can hold a lower-case word, whatever its own
+// case. It saves the copy that ToLower makes of every line. At a byte outside of
+// ASCII it says yes, so it never loses a line.
+func mayHold(l, word string) bool {
+	if word == "" {
+		return true
+	}
+	for i := 0; i < len(l); i++ {
+		c := l[i]
+		if c >= 0x80 || (c == word[0] || c|0x20 == word[0]) && i+len(word) <= len(l) && strings.EqualFold(l[i:i+len(word)], word) {
+			return true
+		}
+	}
+	return false
 }
 
 // whole reports whether no name goes on at either end of s[a:b].
