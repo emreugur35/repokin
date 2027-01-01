@@ -1,6 +1,9 @@
 package extract
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Each case was once a wrong name or a range that ended too early or too late.
 func TestRanges(t *testing.T) {
@@ -55,6 +58,20 @@ func TestRanges(t *testing.T) {
 		{"a.c", "int a(int x)\n{\n#ifdef FAST\n  if (x) {\n#else\n  if (!x) {\n#endif\n  }\n  return x;\n}\n\nint b(void) {\n  return 1;\n}\n\ndouble\nc\n (int x)\n{\n  return x;\n}\n",
 			[]want{{"a", 1, 10}, {"b", 12, 14}, {"c", 17, 21}}, nil},
 		{"a.dart", "void check<B extends Base<S>, S>(\n  S Function()? seed,\n) {\n  run();\n}\n", []want{{"check", 1, 5}}, []string{"Function"}},
+		{"const.rb", "module Shop\n  VERSION = \"1\"\n  Missing = Class.new(Error)\n  SIZES = [\n    1,\n  ].freeze\n\n  class Cart\n    HELP = <<~TEXT\n      class No\n    TEXT\n\n    SQL = <<-'X' + <<Y\n  a = 'b\n      X\nNO = 1\nY\n    LAST = 1\n  end\nend\n",
+			[]want{{"Shop", 1, 20}, {"VERSION", 2, 2}, {"Missing", 3, 3}, {"SIZES", 4, 6}, {"Cart", 8, 19}, {"HELP", 9, 11}, {"SQL", 13, 17}, {"LAST", 18, 18}}, []string{"No", "NO"}},
+		{"heredoc.rb", "class Shop\n  def help\n    warn <<EOF\nThe shop is closed.\nEOF\n    exit 1\n  end\n\n  def add(x)\n    @items << x\n  end\n\nprivate\n\n  def <=>(other)\n    0\n  end\n\n  def self.[](id)\n    id\n  end\n\n  def size = 1\n\n  private\n\n  def last\n  end\nend\n",
+			[]want{{"Shop", 1, 29}, {"help", 2, 7}, {"add", 9, 11}, {"<=>", 15, 17}, {"[]", 19, 21}, {"size", 23, 23}, {"last", 27, 28}}, nil},
+		{"branches.py", "def first():\n    pass\n\nif FAST:\n    LIMIT = 5\n\n    def load():\n        pass\n\n    class Shop:\n        _STATES = (\n            1,\n        )\n\n        def öffnen(self):\n            class Local:\n                NO = 1\n",
+			[]want{{"first", 1, 2}, {"LIMIT", 5, 5}, {"load", 7, 8}, {"Shop", 10, 17}, {"_STATES", 11, 13}, {"öffnen", 15, 17}}, []string{"NO"}},
+		{"values.py", "__all__ = [\n    \"app\",\n]\napp = Shop(\n    name=1,\n)\ntype Ids = list[int]\nlimit: int = 5\n\nclass Cart:\n    size = 1\n    COLORS = [\n        1,\n    ]\n\nif app.ready: run(a=1)\nelse: app = None\nfor x in app:\n    row = x\napp.size = 1\n",
+			[]want{{"app", 4, 6}, {"Ids", 7, 7}, {"limit", 8, 8}, {"Cart", 10, 14}, {"COLORS", 12, 14}}, []string{"__all__", "size", "else", "row", "if", "name"}},
+		{"text.py", "class Shop:\n    def show(self):\n        text = \"\"\"\n+---+\n\"\"\".strip()\n        return text\n\n    def broken(self):\n        run(\n\n    def next(self):\n        pass\n",
+			[]want{{"Shop", 1, 12}, {"show", 2, 6}, {"next", 11, 12}}, nil},
+		{"edit.go", "package a\n\nfunc first() {\n\tif x {\n\t\ty()\n}\n\n// Shop sells.\ntype Shop struct {\n\tid int\n}\n\nfunc (s *Shop) Open(\n\tid int,\n) error {\n\treturn nil\n}\n\nfunc last() {}\n\nvar limit = 1\n" + strings.Repeat("\nfunc f() {\n\ta(\n}\n", 12),
+			[]want{{"first", 3, 6}, {"Shop", 9, 11}, {"Open", 13, 17}, {"last", 19, 19}, {"limit", 21, 21}}, nil},
+		{"merge.rb", "class Shop\n  def a\n<<<<<<< HEAD\n    1\n=======\n    2\n>>>>>>> topic\n  end\n\n  def b\n  end\nend\n", []want{{"Shop", 1, 12}, {"a", 2, 8}, {"b", 10, 11}}, nil},
+		{"merge.go", "package a\n\nfunc a() {\n<<<<<<< HEAD\r\n\tb()\n=======\r\n\tc()\n>>>>>>> topic\n}\n\nfunc d() {\n}\n", []want{{"a", 3, 9}, {"d", 11, 12}}, nil},
 	} {
 		f := Parse(c.path, c.src)
 		for _, w := range c.want {

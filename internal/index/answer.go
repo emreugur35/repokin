@@ -756,6 +756,9 @@ func (ix *Index) usage(p *page, f *x.File, a int, symbol string) (string, error)
 		return "", fmt.Errorf("%s has no symbol %q, and no other file defines it; call outline to see the symbols, or use grep", f.Path, symbol)
 	}
 	p.line(f.Path + "  " + symbol + at)
+	if strings.Trim(symbol, "[]+-*/%<>=!~^&|@") == "" { // def [](key)
+		return p.b.String() + "an operator; its uses cannot be found by name", nil
+	}
 	rank := map[string]int{f.Path: 0}
 	for b := range ix.G.W[a] {
 		rank[ix.G.Files[b].Path] = 1

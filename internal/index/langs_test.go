@@ -186,10 +186,13 @@ func TestUsageOfUnusualNames(t *testing.T) {
 		"lib/web.ex":  "defmodule Shop.Web do\n  alias Shop.User\n  def b, do: User.a()\nend\n",
 		"src/t.ts":    "export const t = init()\nexport type $Root = 1\nexport const a = t.b\n",
 		"src/long.ts": "export const " + strings.Repeat("a", 60) + " = 1\n",
+		"src/dom.js":  "export const $ = (q) => document.querySelector(q)\n$('a')\n",
+		"lib/list.rb": "class List\n  def [](i)\n    @items[i] || []\n  end\nend\n",
 	})
 	for _, c := range [][3]string{
 		{"lib/user.ex", "Shop.User", "2 lines in 2 code files"}, {"lib/user.ex", "User", "3 lines in 2 code files"},
 		{"src/t.ts", "t", "2 lines in 1 code files"}, {"src/t.ts", "$Root", "1 lines in 1 code files"}, {"src/long.ts", strings.Repeat("a", 60), "1 lines in 1 code files"},
+		{"src/dom.js", "$", "2 lines in 1 code files"}, {"lib/list.rb", "[]", "2-4\nan operator"},
 	} {
 		s, err := ix.Related(c[0], c[1], 0)
 		if err != nil || !strings.Contains(s, c[2]) {

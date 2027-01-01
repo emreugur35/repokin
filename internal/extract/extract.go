@@ -144,8 +144,14 @@ func plain(p, src string) *File {
 // counters holds one word table for each file that is parsed at the same time.
 var counters = sync.Pool{New: func() any { return text.NewCounter(MaxWord) }}
 
+// marker matches the lines that git writes around the two sides of a merge conflict.
+var marker = regexp.MustCompile(`(?m)^(?:<{7}|={7}|>{7}|\|{7})(?:[ \r].*)?$`)
+
 func parse(p, src string) *File {
 	f := plain(p, src)
+	if strings.Contains(src, "\n<<<<<<< ") {
+		src = marker.ReplaceAllStringFunc(src, func(l string) string { return strings.Repeat(" ", len(l)) })
+	}
 	switch f.Lang {
 	case "php":
 		parsePHP(f, src)
@@ -354,6 +360,14 @@ func Braces(s string) []string {
 	return out
 }
 
+// valueEnd finds the last line of a value that starts on line a: val sizes = listOf(
+func valueEnd(lines []string, a int, ind string) int {
+	if l := strings.TrimRight(lines[a-1], " \t"); deeper(lines, a, ind) || l != "" && strings.IndexByte("([{", l[len(l)-1]) >= 0 {
+		return blockEnd(lines, a, ind)
+	}
+	return a
+}
+
 // Words that go on with a block at the indentation of its first line.
 var clause = wordSet("rescue|ensure|else|after|catch")
 
@@ -377,6 +391,9 @@ func blockEnd(lines []string, a int, ind string) int {
 					continue
 				}
 				return i + 1
+			}
+			if t == "private" || t == "protected" || t == "public" {
+				continue // in Ruby often as far left as the class around it
 			}
 			if t[0] == '{' || clause[firstWord(t)] {
 				last = i + 1

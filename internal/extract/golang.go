@@ -10,13 +10,16 @@ import (
 	"strings"
 )
 
-var goVersion = regexp.MustCompile(`^v\d+$`)
+var (
+	goVersion = regexp.MustCompile(`^v\d+$`)
+	goDecl    = regexp.MustCompile(`^(func|type|var|const)\s+(?:\(\s*(?:\w+\s+)?\*?(\w+)[^)]*\)\s*)?(\w+)`)
+)
 
 // parseGo uses the parser of the standard library. Broken files give a partial
 // tree; only a file without a package clause gives nothing.
 func parseGo(f *File, src string) {
 	fset := token.NewFileSet()
-	t, _ := parser.ParseFile(fset, "", src, parser.ParseComments)
+	t, err := parser.ParseFile(fset, "", src, parser.ParseComments|parser.AllErrors) // without AllErrors, ten errors empty the tree
 	if t == nil || t.Name == nil {
 		return
 	}
@@ -63,6 +66,9 @@ func parseGo(f *File, src string) {
 			}
 		}
 	}
+	if err != nil {
+		f.Syms = goLines(f.Syms, strings.Split(src, "\n"))
+	}
 	imports := map[string]string{}
 	for _, s := range t.Imports {
 		p, err := strconv.Unquote(s.Path.Value)
@@ -104,6 +110,32 @@ func parseGo(f *File, src string) {
 			f.Refs = append(f.Refs, Ref{Kind: GoName, Name: "#" + u.Name})
 		}
 	}
+}
+
+// goLines repairs the symbols of a file in the middle of an edit. The parser takes
+// what follows a missing "}" for a part of the function, but formatted code
+// starts every declaration at the left edge.
+func goLines(syms []Symbol, lines []string) []Symbol {
+	out := syms[:0]
+	seen := map[int]bool{}
+	for _, y := range syms {
+		if y.Kind != "func" {
+			out = append(out, y)
+			seen[y.Start] = true
+		}
+	}
+	for i, l := range lines {
+		m := goDecl.FindStringSubmatch(l)
+		if m == nil || seen[i+1] || m[3] == "_" {
+			continue
+		}
+		kind := m[1]
+		if kind == "var" {
+			kind = "const"
+		}
+		out = append(out, Symbol{Name: m[3], Kind: kind, In: m[2], Start: i + 1, End: blockEnd(lines, i+1, "")})
+	}
+	return out
 }
 
 // receiver returns the type name of a method receiver such as *Index[T].

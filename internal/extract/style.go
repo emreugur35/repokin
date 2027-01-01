@@ -11,6 +11,7 @@ type style struct {
 	char   bool   // ' holds one character only, as in C or Rust
 	raw    bool   // ` holds a string over several lines
 	asIs   byte   // stands before a string without escapes: r in Rust, R in C++, @ in C#
+	here   bool   // <<~SQL holds a string on the next lines
 }
 
 // asIsEnd returns the end of a string such as r#"…"#, R"(…)" or @"…" that opens
@@ -51,6 +52,30 @@ func asIsEnd(src string, i int, mark byte) int {
 	return len(src)
 }
 
+// hereEnd returns the end of the text that <<~SQL or <<-"SQL" at i announces, or
+// 0 when there is none. The text starts behind the line break at from.
+func hereEnd(src string, i, from int) int {
+	j := i + 2
+	for j < min(len(src), i+4) && strings.IndexByte("~-\"'`", src[j]) >= 0 {
+		j++
+	}
+	k := j
+	for k < len(src) && word(src[k]) {
+		k++
+	}
+	if k == j {
+		return 0
+	}
+	for from < len(src) {
+		to := lineEnd(src, from+1)
+		if strings.TrimSpace(src[from+1:to]) == src[j:k] {
+			return to
+		}
+		from = to
+	}
+	return 0
+}
+
 var cLike = style{line: []string{"//"}, block: [][2]string{{"/*", "*/"}}, quotes: `"`, char: true}
 var hashLike = style{line: []string{"#"}, quotes: `"'`}
 
@@ -64,7 +89,7 @@ var styles = map[string]style{
 	"rust":    {line: cLike.line, block: cLike.block, quotes: `"`, char: true, asIs: 'r'},
 	"c":       {line: cLike.line, block: cLike.block, quotes: `"`, char: true, asIs: 'R'},
 	"dart":    {line: cLike.line, block: cLike.block, quotes: `"'`, triple: `"'`},
-	"ruby":    {line: hashLike.line, block: [][2]string{{"\n=begin", "\n=end"}}, quotes: `"'`},
+	"ruby":    {line: hashLike.line, block: [][2]string{{"\n=begin", "\n=end"}}, quotes: `"'`, here: true},
 	"elixir":  {line: hashLike.line, quotes: `"`, triple: `"`},
 	"shell":   hashLike,
 	"lua":     {line: []string{"--"}, block: [][2]string{{"--[[", "]]"}}, quotes: `"'`},
@@ -98,11 +123,30 @@ func blankFor(src string, st style) (code, bare string) {
 	if st.char {
 		start['\''] = true
 	}
+	if st.here {
+		start['<'], start['\n'] = true, true
+	}
+	here, failed := 0, 0 // end of the texts that the current line announces; characters read in search of an end
 next:
 	for i := 0; i < n; {
 		ch := src[i]
 		if !start[ch] {
 			i++
+			continue
+		}
+		if ch == '\n' && i < here {
+			i = here
+			continue
+		}
+		if ch == '<' && strings.HasPrefix(src[i:], "<<") && failed <= 4*n {
+			from := max(here, lineEnd(src, i))
+			if to := hereEnd(src, i, from); to > 0 {
+				wipe(b, from, to)
+				here = to
+			} else {
+				failed += n - from
+			}
+			i += 2
 			continue
 		}
 		for _, p := range st.block {

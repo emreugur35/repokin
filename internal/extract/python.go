@@ -6,14 +6,17 @@ import (
 )
 
 var (
-	pyDef    = regexp.MustCompile(`^(?:async\s+)?(def|class)\s+(\w+)`)
-	pyConst  = regexp.MustCompile(`^([A-Z][A-Z0-9_]{2,})\s*(?::[^=]+)?=(?:[^=]|$)`)
+	pyDef    = regexp.MustCompile(`^(?:async\s+)?(def|class)\s+([\w\pL\pM\pN]+)`)
+	pyValue  = regexp.MustCompile(`^(?:type\s+)?(\w+)\s*(?::[^=]+)?=(?:[^=]|$)`)
 	pyRoute  = regexp.MustCompile(`^@[\w.]+\.(get|post|put|patch|delete|route|api_route|websocket)\(\s*['"](/[^'"]*)['"]`)
 	pyPrefix = regexp.MustCompile(`(?:APIRouter|Blueprint)\([^)]*?\b(?:url_)?prefix\s*=\s*['"](/[^'"]*)['"]`)
 	pyURL    = regexp.MustCompile(`\.(get|post|put|patch|delete)\(\s*f?['"](/[^'"\s]*)['"]`)
 	pyTpl    = regexp.MustCompile(`\b(?:render|render_template|render_to_string|get_template|TemplateResponse)\([^'"\n)]*['"]([\w./\-]+\.\w+)['"]`)
 	pyVar    = regexp.MustCompile(`\{[^{}]*\}`)
 )
+
+// What pyValue takes for a name in "else: x = 1", and names that say nothing.
+var noValue = wordSet("else|try|finally|_|__all__")
 
 func parsePython(f *File, src string) {
 	code, bare := blankFor(src, styles["py"])
@@ -22,8 +25,9 @@ func parsePython(f *File, src string) {
 	type block struct {
 		indent int
 		class  string // "" for a function
+		local  bool   // inside a function, or one itself
 	}
-	inside := brackets(lines)
+	inside := brackets(lines, text)
 	var open []block
 	first := 0 // first decorator above the next definition
 	prefix := ""
@@ -36,6 +40,13 @@ func parsePython(f *File, src string) {
 			continue
 		}
 		ind := len(lines[i]) - len(strings.TrimLeft(lines[i], " \t"))
+		for len(open) > 0 && open[len(open)-1].indent >= ind {
+			open = open[:len(open)-1]
+		}
+		var around block
+		if len(open) > 0 {
+			around = open[len(open)-1]
+		}
 		switch {
 		case strings.HasPrefix(t, "import ") || strings.HasPrefix(t, "from "):
 			j := i
@@ -61,9 +72,9 @@ func parsePython(f *File, src string) {
 		}
 		m := pyDef.FindStringSubmatch(t)
 		if m == nil {
-			if ind == 0 {
-				if c := pyConst.FindStringSubmatch(t); c != nil {
-					f.Syms = append(f.Syms, Symbol{Name: c[1], Kind: "const", Start: i + 1, End: pyEnd(lines, text, inside, i, ind)})
+			if !around.local { // all names at the left edge; in a class or an "if" only constants
+				if c := pyValue.FindStringSubmatch(t); c != nil && !noValue[c[1]] && (ind == 0 || len(c[1]) > 2 && c[1] == strings.ToUpper(c[1])) {
+					f.Syms = append(f.Syms, Symbol{Name: c[1], Kind: "const", In: around.class, Start: i + 1, End: pyEnd(lines, text, inside, i, ind)})
 				}
 			}
 			if first > 0 && ind == 0 {
@@ -75,21 +86,15 @@ func parsePython(f *File, src string) {
 		if first > 0 {
 			start, first = first, 0
 		}
-		for len(open) > 0 && open[len(open)-1].indent >= ind {
-			open = open[:len(open)-1]
-		}
-		s := Symbol{Name: m[2], Kind: "func", Start: start, End: pyEnd(lines, text, inside, i, ind)}
+		s := Symbol{Name: m[2], Kind: "func", In: around.class, Start: start, End: pyEnd(lines, text, inside, i, ind)}
 		class := ""
 		if m[1] == "class" {
 			s.Kind, class = "class", m[2]
 		}
-		if len(open) > 0 {
-			s.In = open[len(open)-1].class
-		}
 		if len(open) == 0 || s.In != "" { // a function inside a function is a detail
 			f.Syms = append(f.Syms, s)
 		}
-		open = append(open, block{ind, class})
+		open = append(open, block{ind, class, around.local || class == ""})
 	}
 	for _, m := range near(pyTpl, code, 200, "render", "get_template", "TemplateResponse") {
 		f.Refs = append(f.Refs, Ref{Kind: Include, Name: group(code, m, 1)})
@@ -124,16 +129,19 @@ func pyImport(f *File, t string) {
 	}
 }
 
-// brackets marks the lines that continue an open bracket. A definition at the
-// left edge always starts anew, so one missing bracket cannot hide the rest of a file.
-func brackets(lines []string) []bool {
+// brackets marks the lines that continue an open bracket or a long string. A
+// definition always starts anew, so one missing bracket cannot hide the rest of a file.
+func brackets(lines, text []string) []bool {
 	out := make([]bool, len(lines))
 	depth := 0
 	for i, l := range lines {
-		if depth > 0 && (strings.HasPrefix(l, "def ") || strings.HasPrefix(l, "class ") || strings.HasPrefix(l, "async def ") || strings.HasPrefix(l, "@")) {
-			depth = 0
+		if depth > 0 {
+			if t := strings.TrimLeft(l, " \t"); strings.HasPrefix(t, "def ") || strings.HasPrefix(t, "class ") || strings.HasPrefix(t, "async def ") || strings.HasPrefix(l, "@") {
+				depth = 0
+			}
 		}
-		out[i] = depth > 0
+		k := len(text[i]) - len(strings.TrimLeft(text[i], " \t"))
+		out[i] = depth > 0 || k < len(l) && l[k] == ' ' // """.strip()
 		for k := 0; k < len(l); k++ {
 			switch l[k] {
 			case '(', '[', '{':

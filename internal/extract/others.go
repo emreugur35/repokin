@@ -11,8 +11,10 @@ import (
 // languages in methods also define functions without a keyword.
 var (
 	keywordName = regexp.MustCompile(`^[ \t]*(?:class\s+|struct\s+)?(?:\[\[[^\]\n]*\]\]\s*)?(?:(?:<(?:->|[^>\n])*>|<(?:[^<>\n]|<[^<>\n]*>)*>)\s*)?(?:[\w.]+(?:<[^\n(]*>\??|\?)\.)?((?:self\.)?[A-Za-z_][\w.:]*[?!]?)`)
+	operator    = regexp.MustCompile(`^[ \t]+(?:self\.)?(\[\]=?|[+\-*/%<>=!~^&|]+@?)`) // def <=>(other)
 	methodSym   = regexp.MustCompile(`^([ \t]*)(?:@\w+(?:\([^)\n]*\))?[ \t]+)*(?:[\w.:<>\[\],?&*~]+[ \t*&]+)*?([~A-Za-z_][\w:~]*(?:\.\w+)?)[ \t]*(?:<[^>\n]*>|<(?:[^<>(\n]|<[^<>(\n]*>)*>|\n[ \t]*)?\(`)
 	constSym    = regexp.MustCompile(`^[ \t]*(?:#[ \t]*define[ \t]+|(?:[\w<>\[\].]+[ \t]+)*?)([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b[ \t]*(?:[:=]|(?m:$)|[ \t]["\d(])`)
+	rubyConst   = regexp.MustCompile(`^[ \t]*([A-Z]\w*)[ \t]*(?:\|\|)?=(?:[^=~>]|$)`)
 
 	jvmPackage = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)`)
 	jvmImport  = regexp.MustCompile(`(?m)^\s*import\s+(?:static\s+)?([\w.]+(?:\.[*_]|\.\{[^}]*\})?)`)
@@ -88,7 +90,14 @@ func definitions(s string, limit int) []definition {
 			} else if !keywords[s[a:b]] {
 				continue
 			}
-			if m := keywordName.FindStringSubmatchIndex(s[b:lineEnd(s, min(len(s), next))]); m != nil {
+			var m []int
+			if s[a:b] == "def" {
+				m = operator.FindStringSubmatchIndex(s[b:to])
+			}
+			if m == nil {
+				m = keywordName.FindStringSubmatchIndex(s[b:lineEnd(s, min(len(s), next))])
+			}
+			if m != nil {
 				out = append(out, definition{s[at:starts[0]], a, b, b + m[2], b + m[3]})
 				done = b + m[1]
 				break
@@ -356,20 +365,30 @@ func parseOther(f *File, src string) {
 			f.Syms = append(f.Syms, Symbol{Name: name, Kind: "func", In: in, Start: a, End: max(a, e)})
 		}
 	}
-	for _, m := range onLines(constSym, bare, 500, holdsConst) {
-		if a := ix.at(m[2]); !seen[a] && depthless(bare, m[0]) {
-			seen[a] = true
-			f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: a})
+	if f.Lang == "ruby" { // every name with a capital is a constant
+		text := strings.Split(code, "\n")
+		for _, m := range onLines(rubyConst, bare, 500, func(l, _ string) bool { return strings.IndexByte(l, '=') > 0 }) {
+			a := ix.at(m[2])
+			e := valueEnd(lines, a, bare[m[0]:m[2]])
+			for i := e; i < len(lines) && strings.TrimSpace(lines[i]) == ""; i++ {
+				if strings.TrimSpace(text[i]) != "" { // the text of <<~SQL
+					e = i + 1
+				}
+			}
+			f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: e})
+		}
+	} else {
+		for _, m := range onLines(constSym, bare, 500, holdsConst) {
+			if a := ix.at(m[2]); !seen[a] && depthless(bare, m[0]) {
+				seen[a] = true
+				f.Syms = append(f.Syms, Symbol{Name: bare[m[2]:m[3]], Kind: "const", Start: a, End: a})
+			}
 		}
 	}
 	if f.Lang == "kotlin" {
 		for _, m := range near(ktValue, bare, 100, "val ", "var ") {
 			if a := ix.at(m[2]); !seen[a] {
-				e := a
-				if l := strings.TrimRight(lines[a-1], " \t"); deeper(lines, a, "") || strings.HasSuffix(l, "(") || strings.HasSuffix(l, "{") { // val sizes = listOf(
-					e = blockEnd(lines, a, "")
-				}
-				f.Syms = append(f.Syms, Symbol{Name: group(bare, m, 1), Kind: "const", Start: a, End: e})
+				f.Syms = append(f.Syms, Symbol{Name: group(bare, m, 1), Kind: "const", Start: a, End: valueEnd(lines, a, "")})
 			}
 		}
 	}
