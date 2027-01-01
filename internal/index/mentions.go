@@ -245,7 +245,7 @@ func (ix *Index) lookup(files []*x.File, match func(f *x.File, lines []string) [
 				for _, k := range at {
 					s := "[not shown, the file holds a private key]"
 					if !secret {
-						s = cutLine(maskFor(files[i].Lang, lines[k]))
+						s = cutLine(maskFor(files[i].Lang, lines, k))
 					}
 					out[i].lines = append(out[i].lines, mention{k + 1, inside(files[i], lines, k+1), s})
 				}
@@ -386,7 +386,7 @@ func (p *page) print(code, tests []found) {
 		short := text.Tokens(f.file.Path) + 8
 		rest -= short
 		var b strings.Builder
-		b.WriteString(f.file.Path)
+		b.WriteString(text.Mask(f.file.Path))
 		last := ""
 		for k, m := range f.lines {
 			if k == mentionLines {
@@ -395,13 +395,13 @@ func (p *page) print(code, tests []found) {
 			}
 			b.WriteString(fmt.Sprintf("\n  %d ", m.line))
 			if m.in != "" && m.in != last && !strings.Contains(m.text, m.in) {
-				b.WriteString("[" + m.in + "] ")
+				b.WriteString("[" + text.Mask(m.in) + "] ")
 			}
 			last = m.in
 			b.WriteString(m.text)
 		}
 		if text.Tokens(b.String())+rest+40 > p.left || !p.put(b.String()) {
-			if !p.put(f.file.Path + " " + numbersOf(f.lines)) {
+			if !p.line(f.file.Path + " " + numbersOf(f.lines)) {
 				p.left += 12
 				p.put(fmt.Sprintf("and %d more files", len(code)-i))
 				break
@@ -417,7 +417,7 @@ func (p *page) print(code, tests []found) {
 			}
 			s = append(s, fmt.Sprintf("%s (%d)", f.file.Path, len(f.lines)))
 		}
-		p.put("tests: " + strings.Join(s, ", "))
+		p.line("tests: " + strings.Join(s, ", "))
 	}
 }
 

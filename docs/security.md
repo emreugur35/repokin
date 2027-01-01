@@ -21,10 +21,10 @@ or `CLAUDE.md` in the project. A link that leads out of the project is not follo
 
 ## What it masks
 
-Every text that leaves the program is masked: private keys, tokens in known formats, passwords in
-addresses, and values that stand next to names such as `password`, `secret`, `token` or `api_key`. A file
-with a private key can be listed but is never quoted. Invisible characters, which can carry hidden
-instructions, are removed.
+Every text that leaves the program is masked: private keys, tokens in known formats, hashes of passwords,
+long random words, passwords in addresses and commands, and values that stand next to names such as
+`password`, `secret`, `token` or `access_key`, also on the line below. A file with a private key can be
+listed but is never quoted. Invisible characters, which can carry hidden instructions, are removed.
 
 **Masking catches most secrets, not all.** A password in a sentence, or a key under a harmless name, goes
 through. Do not rely on it for a repository that holds real credentials. Remove those and change them.

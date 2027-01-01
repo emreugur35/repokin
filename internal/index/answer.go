@@ -320,7 +320,7 @@ func note(s string, n int) string {
 	if s == "" {
 		return ""
 	}
-	r := []rune(s)
+	r := []rune(text.Mask(s)) // before the cut, which could hide the end of a pattern
 	if len(r) > n {
 		k := n
 		for k > n/2 && r[k] != ' ' {
@@ -328,7 +328,7 @@ func note(s string, n int) string {
 		}
 		return "  - " + string(r[:k]) + "..."
 	}
-	return "  - " + s
+	return "  - " + string(r)
 }
 
 // ranges picks the parts of a file that fit the search words best.

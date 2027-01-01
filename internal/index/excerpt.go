@@ -125,10 +125,10 @@ func (p *page) helpers(f *x.File, lines []string, c part, q []string) {
 	var out []string
 	for _, y := range all[:min(8, len(all))] {
 		if y.Start == y.End && y.Kind == "const" {
-			out = append(out, fmt.Sprintf("%d %s", y.Start, cutLine(maskFor(f.Lang, lines[y.Start-1]))))
+			out = append(out, fmt.Sprintf("%d %s", y.Start, cutLine(maskFor(f.Lang, lines, y.Start-1))))
 			continue
 		}
-		out = append(out, span(y.Start, y.End)+" "+y.Name)
+		out = append(out, span(y.Start, y.End)+" "+text.Mask(y.Name))
 	}
 	if len(out) > 0 {
 		p.put("used above, same file: " + strings.Join(out, " | "))
@@ -248,7 +248,7 @@ func keyFile(lines []string) bool {
 
 // excerpt adds numbered lines of one file, as many as fit the limit and the page.
 func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit int) bool {
-	head := "\n== " + f.Path + " "
+	head := "\n== " + text.Mask(f.Path) + " "
 	high := maxLines
 	if limit == firstTokens {
 		high = firstLines
@@ -260,14 +260,9 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 	var b strings.Builder
 	last := from - 1
 	for i := from; i <= to && (f.Lang == "doc" || i < from+high); i++ {
-		l := strings.TrimRight(lines[i-1], " \t")
-		if f.Lang == "doc" {
-			l = text.Mask(l)
-		} else {
-			l = maskFor(f.Lang, l) // before the cut, as a pattern may need the end of a value
-			if len(l) > lineChars {
-				l = strings.ToValidUTF8(l[:lineChars], "") + " [cut]"
-			}
+		l := strings.TrimRight(maskFor(f.Lang, lines, i-1), " \t") // before the cut, as a pattern may need the end of a value
+		if f.Lang != "doc" && len(l) > lineChars {
+			l = strings.ToValidUTF8(l[:lineChars], "") + " [cut]"
 		}
 		l = fmt.Sprintf("%d %s\n", i, l)
 		n := text.Tokens(l) + 1
@@ -286,18 +281,28 @@ func (p *page) excerpt(f *x.File, name string, lines []string, from, to, limit i
 		head += fmt.Sprintf(" (continues to %d)", to)
 	}
 	if name != "" {
-		head += " " + name
+		head += " " + text.Mask(name)
 	}
 	return p.put(head + "\n" + strings.TrimSuffix(b.String(), "\n"))
 }
 
-// maskFor hides credentials without hiding ordinary expressions in program code.
-// Shell scripts and documents write values without quotes, so more is hidden there.
-func maskFor(lang, line string) string {
+// maskFor hides credentials in line i without hiding ordinary expressions in program
+// code. Shell scripts and documents write values without quotes, so more is hidden there.
+func maskFor(lang string, lines []string, i int) string {
+	mask, most, line := text.MaskCode, 12*lineChars, lines[i]
 	if lang == "doc" || lang == "shell" {
-		return text.Mask(line)
+		mask, most = text.Mask, 6*wholeTokens
 	}
-	return text.MaskCode(line)
+	if len(line) > most { // nobody sees the rest, and a bundle of 400 kB in one line takes a second
+		line = strings.ToValidUTF8(line[:most], "")
+	}
+	if i > 0 && strings.ContainsAny(line, "0123456789\"'`") { // a value can stand below its name
+		if name := strings.TrimRight(lines[i-1], " \t"); name != "" && len(name) < most && strings.ContainsAny(name[len(name)-1:], ":=(>") {
+			s := mask(name + "\n" + line)
+			return s[strings.LastIndexByte(s, '\n')+1:]
+		}
+	}
+	return mask(line)
 }
 
 // sections splits a document at its headings. There is always at least one.

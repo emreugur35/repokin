@@ -113,3 +113,73 @@ func TestCounterAgreesWithEachWord(t *testing.T) {
 		}
 	}
 }
+
+const (
+	hexes = "9f86d081884c7d659a2feaa0c55ad0159f86d081884c7d659a2feaa0c55ad015"
+	lots  = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE8fG"
+)
+
+// The prefixes stand apart from the values, or a scanner would report this file.
+func TestTokensOfIssuers(t *testing.T) {
+	for prefix, rest := range map[string]string{
+		"ghs_": "123456_eyJ" + lots + "." + lots + "." + lots, "glrt-": lots[:20], "gldt-": lots[:20], "glptt-": hexes[:40], "shpat_": hexes[:32], "doo_v1_": hexes, "dapi": hexes[:32],
+		"sbp_": hexes[:40], "rubygems_": hexes[:48], "cfut_": lots, "AQ.": "Ab8" + lots, "GOCSPX-": lots[:28], "hvs.": lots, "sntryu_": hexes, "pul-": hexes[:40], "lsv2_pt_": hexes[:32] + "_0a1b2c3d4e",
+		"xoxe-1-": lots, "SK": hexes[:32], "123456789:AA": lots[:33], "whsec_": lots[:32], "ntn_": lots, "https://discord.com/api/webhooks/123456789012345678/": lots,
+		"$2y$10$": lots, "": lots, // from an unknown issuer
+	} {
+		for _, s := range []string{"see " + prefix + rest + " for it", "x = \"" + prefix + rest + "\""} {
+			for _, m := range []string{Mask(s), MaskCode(s)} {
+				if !strings.Contains(m, "[masked]") || strings.Contains(m, rest[len(rest)-8:]) {
+					t.Errorf("%s: %q", prefix, m)
+				}
+			}
+		}
+	}
+}
+
+func TestSecretsInManyForms(t *testing.T) {
+	both := []string{
+		"AWS_SECRET_ACCESS_KEY=abcdefghij0123456789", "SECRET_KEY=hunter2hunter22", "ENCRYPTION_KEY=0xhunter2hunter22", "SMTP_PASS=hunter2hunter22", "PASS=hunter2hunter22", "APP_KEY=base64:hunter2hunter22",
+		"DB_PASSWORD=\"correct horse hunter2\"", "'secret' => 'keyboard hunter cat',", "redis://:hunter2hunter2@cache:6379/0", "postgres://shop:ab@hunter2@db/shop", "AccountName=shop;AccountKey=hunter2hunter22==;",
+		"curl -u bob:hunter2hunter2 https://x", "curl --user 'bob:hunter2hunter2' https://x", "  -u bob:hunter2hunter2 \\", "--password hunter2hunter2", "docker login -u bob -p hunter2hunter2 registry.example.com", "tool deploy --token hunter2hunter2", "mysql -u root -phunter2hunter2 shop",
+		"curl -H 'Authorization: token hunter2hunter2'", "if password == \"hunter2hunter2\" {", "if (token !== \"hunter2hunter2\") return", "CREATE USER bob IDENTIFIED BY 'hunter2hunter2';", "ALTER ROLE bob PASSWORD 'hunter2hunter2';",
+		"storePassword \"hunter2hunter2\"", "#define WIFI_PASSWORD \"hunter2hunter2\"", "let password = String::from(\"hunter2hunter2\");", "const k = process.env.API_KEY || \"hunter2hunter2\"", "const API_KEY: &'static str = \"hunter2hunter2\";",
+		"{\\\"password\\\":\\\"hunter2hunter2\\\"}", "var password = $\"hunter2hunter2\";", "<password>hunter2hunter2</password>", "{ user: \"bob\", pass: \"hunter2hunter2\" }", "define('DB_PASSWORD', 'hunter2hunter2');",
+		"password: ${DB_PASSWORD:-hunter2hunter2}", "Driver={x};PWD=hunter2hunter2;", "password:\n  hunter2hunter2", "const token =\n  \"hunter2hunter2\"", "login(\"bob\", \"xK7kQ2mZ9pL4vhunter\")",
+	}
+	docs := []string{"DB_PASSWORD=ab,hunter2hunter2", "password: ab;hunter2", "Passwort: hunter2hunter2", "The password is `hunter2hunter2`."}
+	for i, s := range append(both, docs...) {
+		got := []string{Mask(s)}
+		if i < len(both) {
+			got = append(got, MaskCode(s))
+		}
+		for _, m := range got {
+			if !strings.Contains(m, "[masked]") || strings.Contains(m, "hunter") || strings.Contains(m, "abcdefghij") {
+				t.Errorf("%q became %q", s, m)
+			}
+		}
+	}
+}
+
+// Hidden code makes an agent open the file again.
+func TestHarmlessText(t *testing.T) {
+	both := []string{
+		"clientSecret: process.env.AUTH_GITHUB_SECRET,", "token: \"https://api.example.com/oauth2/token\",", "token: `${issuer}/oauth/access_token`,", "\"/invites?token=#{invitation.raw_token}\"", "password: z.string(),",
+		"idToken: string | null;", "let accessToken: String", "ACCESS_TOKEN=$(curl -fsS \\", "echo \"API_TOKEN=$ACCESS_TOKEN\"", "password: System.get_env(\"AUTH_PASSWORD\")", "\"token\": \"<hex-access-token>\",", "--header \"X-Api-Key: your-api-key\"",
+		"<label for=\"password\">Password:</label>", "@keyframes sk-chase-dot-before {", "DATABASE_URL=postgres://user:password@host:5432/db", "CSRFToken string `json:\"csrf_token\"`", "'password' => 'password',", "const key = \"users\"",
+		"return hash(newPassword)", "https://example.com/js/app.js", "func IsPbkdf2Sha256Hash(hash []byte) bool {", "commit 496a9db2fba7e5a5b5e7b0a4b1b7ad7a5a1a9f10", "secret: '%env(WEBHOOK_SECRET)%'", "docker run --name mysql -p 3306:3306",
+		"ssh-add --key ~/.ssh/id_ed25519", "src/Tests/Base64UrlSafe2Test.php", "integrity=\"sha384-dulfW0vmzZ638jigSgZXvDxMmd70GCnIv6oa+riKq6Kk4E0MKf7qmBfwP02wltv5\"", "if ($kind === 'password' || $kind === 'oauth2') {",
+	}
+	lines := []string{
+		"token = %Token{scopes: [\"api\"]}", "password: @password,", "secret: ^secret}", "password: .init(parts[1]))", "$headers[] = 'JOB-TOKEN: '.$jobToken;", "fields = (\"password1\", \"password2\")", "l.token = Token{Line: l.line}",
+		"def auth(self, password=None):", "query GetSession($sessionToken: String!) {", "if (token.lexeme != 'BlocBuilder') return null;", "let api_token = <String>::sse_decode(&mut deserializer);",
+	}
+	for i, s := range append(both, lines...) {
+		if m := MaskCode(s); m != s {
+			t.Errorf("code %q became %q", s, m)
+		}
+		if m := Mask(s); i < len(both) && m != s {
+			t.Errorf("document %q became %q", s, m)
+		}
+	}
+}
